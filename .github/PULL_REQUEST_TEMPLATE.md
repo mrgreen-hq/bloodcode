@@ -18,3 +18,4 @@
 - [ ] Añadí cobertura para el comportamiento modificado o expliqué por qué no corresponde.
 - [ ] Actualicé la documentación cuando cambió el uso, la compilación o la distribución.
 - [ ] Revisé el diff, los registros y las capturas para excluir secretos y datos privados.
+- [ ] Entiendo, probé y asumo la responsabilidad del cambio. Si usé IA, indiqué en el PR para qué y cómo verifiqué el resultado.

@@ -9,6 +9,34 @@ Gracias por probar BloodCode. Para informar de un fallo, empieza con un [ejemplo
 3. Reproduce el fallo antes de modificar el código. Incluye el caso de error además del comportamiento normal. Para agentes usa transportes simulados, mensajes inventados y ejecutables de prueba. Las pruebas no necesitan claves ni consultas reales.
 4. Comprueba el cambio localmente. Abre el PR como borrador mientras iteras. Describe riesgos, cómo probar y qué sistemas verificaste. Márcalo listo cuando termine tu revisión.
 
+Consulta [quién revisa](MAINTAINERS.md) y [cómo se toman las decisiones](GOVERNANCE.md).
+
+## Triaje
+
+Mantenimiento comprueba si el informe contiene datos sensibles, busca duplicados y pide una reproducción o un ejemplo de uso. Si hay riesgo de seguridad, continúa por el [canal privado](SECURITY.md). Para dudas de uso consulta [SUPPORT.md](SUPPORT.md).
+
+Usa una etiqueta de tipo (`bug` o `enhancement`) y una de área, la del componente que necesita el cambio. El [catálogo de etiquetas](.github/labels.yml) recoge los nombres propuestos. Si falta información imprescindible, indica qué dato se necesita. Si pasan 7 días desde la petición sin recibirlo, cierra explicando el motivo. Se puede reabrir al recibir el dato.
+
+Para aceptar una petición de mejora, identifica una tarea concreta que el editor no resuelva bien, un resultado que se pueda probar y el impacto en las plataformas, la privacidad y el mantenimiento. Explica la decisión. Aceptar la petición permite trabajar en ella sin comprometer una fecha de entrega.
+
+## Contribuciones asistidas por IA
+
+Se permite usar IA. Indica en el PR qué partes preparaste con su ayuda y cómo verificaste el resultado. Una persona debe entender el cambio completo, comprobar los derechos sobre el material aportado, probarlo y responder por él. No envíes datos privados ni informes de seguridad a un asistente.
+
+## Pruebas e integración continua
+
+Todo cambio relevante de comportamiento, permisos, compilación o distribución debe añadir o actualizar pruebas automáticas. Incluye el caso normal, el fallo y, cuando corresponda, una regresión que falle antes de la corrección. Para cambios solo de texto comprueba los enlaces y ejemplos. Ejecuta los controles locales antes de subir la rama y repítelos si cambias el árbol.
+
+En los PR a `main`, el [CI](.github/workflows/ci.yml) omite las pruebas en borrador. Al abrir, actualizar, reabrir o pasar a revisión, los cambios de código, scripts, workflows, notas de versión o entradas de los paquetes requieren los tres trabajos de plataforma. Una corrección de texto fuera de esas rutas puede quedar sin compilación. Comprueba los resultados de la última revisión antes de integrar y explica en el PR qué pruebas faltan.
+
+## Estilo
+
+Sigue [EditorConfig](.editorconfig) y el archivo que estés editando. Usa UTF-8, finales LF y cuatro espacios en código. Consulta la [arquitectura](docs/architecture.md) antes de cruzar una capa.
+
+- **Blood**. Conserva `namespace bloodcode`, funciones en `snake_case`, tipos como `Tint`, constantes en mayúsculas y servicios explícitos en `needs`. Mira [lex.blood](src/lex.blood) y [disk.blood](src/disk.blood).
+- **Tcl**. Agrupa el estado de la vista en un espacio de nombres, usa `variable`, procedimientos como `makeSearch` y listas para enlazar argumentos a eventos. Sigue el [editor](desktop/native/editor.tcl) y comunica las acciones a Blood mediante `emit`.
+- **Python**. Usa funciones en `snake_case`, constantes en mayúsculas, `pathlib.Path` y argumentos separados al lanzar procesos, como en [build.py](desktop/build.py). Mantén los controles comunes compatibles con Python 3.9 y la biblioteca estándar. Las pruebas usan `unittest`.
+
 ## Compilar y probar
 
 Ejecuta los comandos desde la raíz del repositorio con Python 3.9 o posterior. En Windows puedes sustituir `python3` por `py -3`. Los controles comunes son locales.

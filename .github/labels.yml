@@ -1,0 +1,28 @@
+# Catálogo propuesto para el triaje manual. Los dos tipos coinciden con los formularios.
+- name: bug
+  color: "d73a4a"
+  description: Fallo reproducible
+- name: enhancement
+  color: "a2eeef"
+  description: Mejora de uso o funcionalidad
+- name: "área: núcleo"
+  color: "1d76db"
+  description: Archivos, texto y lógica compartida
+- name: "área: macOS"
+  color: "1d76db"
+  description: Interfaz AppKit
+- name: "área: escritorio"
+  color: "1d76db"
+  description: Interfaz Tcl/Tk y puente en Windows y Linux
+- name: "área: agentes"
+  color: "1d76db"
+  description: Proveedores, modelos y ejecución de tareas
+- name: "área: Cyber"
+  color: "1d76db"
+  description: Alertas, habilidades y servidor MCP
+- name: "área: distribución"
+  color: "1d76db"
+  description: Compilación, automatización y paquetes
+- name: "área: documentación"
+  color: "1d76db"
+  description: Manuales, ejemplos y políticas
