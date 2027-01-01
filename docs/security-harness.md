@@ -14,11 +14,11 @@ MrGreen Cyber prepara tareas de ciberseguridad defensiva para el agente que elij
    ```
 
 2. Selecciona el JSON completo. En **Agentes** elige tu agente y abre **MrGreen Cyber…** con **⌥⌘U** en macOS o **Ctrl+Alt+U** en Windows y Linux.
-3. Elige **Wazuh**, **Triaje** y la referencia opcional `INC-42`. En macOS activa **Resumir las alertas del JSON seleccionado** y pulsa **Vista previa**. En Windows o Linux pulsa **Resumir selección**.
+3. Elige **Wazuh**, **Triaje** y la referencia opcional `INC-42`. En macOS activa **Resumir las alertas del JSON seleccionado**. En Windows o Linux activa **Resumir las alertas JSON seleccionadas en el editor**. Pulsa **Vista previa**.
 4. Comprueba el resultado. El borrador debe incluir `Total 2 · Crítica 1 · Alta 0 · Media 1 · Baja 0`. Las descripciones se descartan. Sin selección puedes preparar una guía sin eventos.
-5. Usa el borrador o cancela. La aceptación puede reemplazar una tarea previa y deja desactivados la edición y los adjuntos. **Revisión de seguridad…** muestra el destino y comprueba el texto en local. Solo se inicia el agente al ejecutar y confirmar la tarea.
+5. Pulsa **Usar borrador** o cancela. Si ya tenías una tarea, revisa el reemplazo antes de aceptarlo. La edición y los adjuntos quedan desactivados. Comprueba el destino y el texto con **Revisión local** en Windows o Linux y **Revisión de seguridad…** en macOS. El agente solo se inicia cuando confirmas el envío.
 
-Para volver a trabajar con adjuntos usa **Salir de Cyber**. En macOS está en el menú **Agentes** y vacía la tarea tras confirmar. Usa una carpeta aislada sin datos de producción si vas a trabajar con una CLI. El modo de solo texto restringe qué adjunta BloodCode. Cada CLI sigue teniendo los permisos de su proceso y puede cargar su configuración o leer archivos del proyecto.
+En Windows y Linux, cambiar de plataforma, tarea, referencia u opción de resumen invalida la vista previa. Vuelve a generarla antes de aceptar. Para trabajar con adjuntos usa **Salir de Cyber**. En Windows y Linux el botón está junto a **Tarea** y conserva el borrador. En macOS está en el menú **Agentes** y vacía la tarea tras confirmar. Usa una carpeta aislada sin datos de producción si vas a trabajar con una CLI. El modo de solo texto restringe qué adjunta BloodCode. Cada CLI sigue teniendo los permisos de su proceso y puede cargar su configuración o leer archivos del proyecto.
 
 ## Qué puede analizar
 
@@ -36,9 +36,9 @@ El resumen sirve para priorizar la revisión. Los recuentos por sí solos no per
 
 ## Conectar un cliente de agentes por MCP
 
-En **MrGreen Cyber** abre **Conectar MCP…** en macOS o **Conectar por MCP** en la edición portátil. Copia el JSON y combina la entrada `mrgreen-cyber` con los demás servidores de un cliente local de confianza que acepte `mcpServers`. Conserva las entradas existentes. Si mueves el editor, vuelve a copiar la configuración. El JSON contiene rutas locales. Evita publicarlo.
+En **MrGreen Cyber** abre **Conectar MCP…** en macOS o **Conectar por MCP** en Windows y Linux. También puedes usar **MCP** en la cabecera del panel de agentes de Windows y Linux. Copia el JSON y combina la entrada `mrgreen-cyber` con los demás servidores de un cliente local de confianza que acepte `mcpServers`. Conserva las entradas existentes. Si mueves el editor, vuelve a copiar la configuración. El JSON contiene rutas locales. Evita publicarlo.
 
-El cliente inicia el binario de la aplicación con `--cyber-mcp` en macOS. Windows y Linux usan el ejecutable Java de su paquete con `-jar`, la ruta del JAR y `--cyber-mcp`. El servidor intercambia JSON-RPC por [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) con un mensaje UTF-8 por línea y un máximo de 262 144 bytes antes del salto. No abre un puerto ni inicia el editor gráfico. Tras [inicializar la sesión](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), el cliente puede descubrir [herramientas](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) y [prompts](https://modelcontextprotocol.io/specification/2025-11-25/server/prompts).
+El cliente inicia el ejecutable de la aplicación con el único argumento `--cyber-mcp`. Al actualizar Windows o Linux desde 0.6.1, copia de nuevo la configuración para sustituir la invocación del JAR por la ruta de `BloodCode.exe` o `bloodcode`. El servidor intercambia JSON-RPC por [stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) con un mensaje UTF-8 por línea y un máximo de 262 144 bytes antes del salto. No abre un puerto ni inicia el editor gráfico. Tras [inicializar la sesión](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle), el cliente puede descubrir [herramientas](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) y [prompts](https://modelcontextprotocol.io/specification/2025-11-25/server/prompts).
 
 | Entrada | Función | Argumentos |
 | --- | --- | --- |
@@ -65,13 +65,28 @@ Los tres paquetes incluyen `cyber/skills/`. En macOS se encuentra junto a la apl
 
 ## Verificar una compilación
 
-Después de [compilar y probar](../CONTRIBUTING.md#compilar-y-probar) ejecuta desde la raíz del repositorio el perfil que corresponda. Requiere Python 3.9 o posterior y Java 21 o superior para probar el JAR.
+Después de [compilar y probar](../CONTRIBUTING.md#compilar-y-probar), ejecuta desde la raíz del repositorio el perfil de tu plataforma con Python 3.9 o posterior. El perfil `policy` puede ejecutarse por separado, sin compilar.
 
 ```sh
 python3 -B scripts/security.py --profile policy
 python3 -B scripts/security.py --profile desktop
 python3 -B scripts/security.py --profile macos
-python3 -B scripts/security.py --profile all
 ```
 
-`policy` contrasta orígenes, versiones, sumas y controles de los workflows. Los demás perfiles incluyen esa verificación y una conversación MCP con los binarios locales usando alertas ficticias. `all` necesita ambas compilaciones. No prueba la conexión a proveedores. Para cada ejecución, `build/security/<id>/run.json` registra hora, alcance, resultado y huella de `steps.jsonl`. Los pasos identifican la política o el binario por SHA-256. Los resultados `FAILED` y `MISSING` terminan con un código de error. Los informes omiten mensajes y respuestas y quedan fuera de Git.
+En Windows y Linux, extrae el paquete recién generado en `build/dist/` para que quede `build/dist/BloodCode/`. Si eliges otro directorio, conserva el nombre de la carpeta `BloodCode`. El perfil `desktop` compara el ejecutable con la compilación local en `build/desktop/`, verifica las habilidades contra el repositorio y comprueba la huella de las bibliotecas incluidas en Windows. Usa ese mismo ejecutable para comprobar la versión, iniciar MCP y abrir una ventana de prueba.
+
+En Linux sin escritorio, si extraes el paquete en `$HOME/pruebas/`, usa un servidor gráfico virtual.
+
+```sh
+xvfb-run -a python3 -B scripts/security.py --profile desktop --package "$HOME/pruebas/BloodCode"
+```
+
+En Windows, si extraes el paquete en tu carpeta temporal, ejecuta la comprobación en PowerShell.
+
+```powershell
+python -B scripts/security.py --profile desktop --package "$env:TEMP\BloodCode"
+```
+
+`policy` contrasta orígenes, versiones, sumas y controles de los workflows. Los perfiles de plataforma incluyen esa verificación y una conversación MCP con los binarios locales usando alertas ficticias. El perfil opcional `all` requiere poder ejecutar ambas compilaciones en un mismo equipo. Estas pruebas no contactan con proveedores.
+
+Para cada ejecución, `build/security/<id>/run.json` registra hora, alcance, resultado y huella de `steps.jsonl`. Los pasos identifican la política o el binario por SHA-256. Los resultados `FAILED` y `MISSING` terminan con un código de error. Los informes omiten mensajes y respuestas y quedan fuera de Git.

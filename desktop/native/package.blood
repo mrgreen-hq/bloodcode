@@ -1,0 +1,11 @@
+Package {
+    name: "bloodcode"
+    version: "0.7.0"
+    windows: Windows { icon: "bloodcode.ico", product: "BloodCode", description: "BloodCode", company: "MrGreen" }
+    ffi: Ffi {
+        symbols: ["bc_start", "bc_call", "bc_path", "bc_stop"]
+        common: Link { c_sources: ["bridge.c"] }
+        linux: Link { libs: ["dl"] }
+        windows: Link { ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+}

@@ -9,16 +9,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check():
-    version = (ROOT / "VERSION").read_text().strip()
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+    version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Expected a numeric release version")
     info = plistlib.loads((ROOT / "resources/Info.plist").read_bytes())
     if info["CFBundleShortVersionString"] != version or (
-            f"BloodCode  {version}" not in (ROOT / "src/actions.blood").read_text()):
+            f"BloodCode  {version}" not in (ROOT / "src/actions.blood").read_text(encoding="utf-8")):
         raise ValueError("Inconsistent macOS version")
+    native = ROOT / "desktop/native"
+    main = (native / "main.blood").read_text(encoding="utf-8")
+    package = (native / "package.blood").read_text(encoding="utf-8")
+    if (re.findall(r'^\s*const\s+APP_VERSION\s*:\s*str\s*=\s*"([^"]+)"', main, re.M) != [version]
+            or re.findall(r'^\s*version\s*:\s*"([^"]+)"', package, re.M) != [version]):
+        raise ValueError("Inconsistent desktop version")
     if not (ROOT / "docs/releases" / (version + ".md")).is_file():
         raise ValueError("Missing release notes")
-    if f'\\"version\\":\\"{version}\\"' not in (ROOT / "src/cyber_mcp.blood").read_text():
+    if f'\\"version\\":\\"{version}\\"' not in (ROOT / "src/cyber_mcp.blood").read_text(encoding="utf-8"):
         raise ValueError("Inconsistent MCP version")
     for skill in ("triage", "timeline", "remediation"):
         name = "mrgreen-cyber-" + skill

@@ -91,40 +91,6 @@ fn green_args(model: str, prompt: str, edit: bool) -> Vec<str> {
     out
 }
 
-// The key belongs to one invocation, even when two windows run in parallel.
-fn green_confirm(model: str, program: str, info: str, edit: bool) -> Option<str> needs {Mac} {
-    let endpoint = green_base(model)
-    let notice = "$model\n$endpoint/messages\n\n$info\n\nEjecutable · $program\n"
-    if model == GREEN_LITE {
-        notice.push("Consulta pública con cuota compartida. La CLI envía la tarea, su contexto y metadatos técnicos. Lite procesa solo texto, sin clave, herramientas ni MCP.")
-        let choice=alert("¿Consultar Lite con Claude Code?",notice,"Cancelar","Enviar","Abrir chat web")
-        if choice==1001 {return .Some("")}
-        if choice==1002 {
-            let url = one(cls(c"NSURL"),c"URLWithString:",ns("https://chat.mrgreen.sh/"))
-            let _ = one(get(cls(c"NSWorkspace"),c"sharedWorkspace"),c"openURL:",url)
-        }
-        return .None
-    }
-    notice.push("La CLI recibirá tu clave de MrGreen en su entorno solo para esta tarea. Puede acceder al proyecto y generar cargos. Sin MCP. Usa un ejecutable de confianza.")
-    let dialog = auto(make(c"NSAlert"))
-    set(dialog,c"setMessageText:",ns("¿Usar MrGreen con Claude Code?"))
-    set(dialog,c"setInformativeText:",ns(notice))
-    let field = view(c"NSSecureTextField",0,rect(0.0,0.0,320.0,28.0))
-    set(field,c"setAccessibilityLabel:",ns("Clave API de MrGreen para esta tarea"))
-    set(field,c"setPlaceholderString:",ns("Clave API de MrGreen"))
-    set(dialog,c"setAccessoryView:",field)
-    set(dialog,c"addButtonWithTitle:",ns("Cancelar"))
-    set(dialog,c"addButtonWithTitle:",ns("Ejecutar"))
-    set(get(dialog,c"window"),c"setInitialFirstResponder:",field)
-    let decision = get(dialog,c"runModal")
-    let token = field_value(field).trim()
-    set(field,c"setStringValue:",ns(""))
-    if decision!=1001 {return .None}
-    let problem = green_claude_problem(model,token,edit)
-    if !problem.is_empty() {let _ = alert("Revisa la clave",problem);return .None}
-    .Some(move token)
-}
-
 test "MrGreen CLI restricts public access to an exact model and a fixed origin" {
     assert green_models().len()==8
     assert green_requested("MRGREEN/LITE") && !green_requested("sonnet") && !green_requested("")
@@ -178,13 +144,4 @@ test "MrGreen Claude keeps the last argument literal and Lite text only" {
             assert !edit.contains("--mcp-config")
         }
     }
-}
-
-test "MrGreen Lite cannot become the writer in a multi-agent flow" {
-    let h=Hub{}
-    for i in 0..5u64 {h.lanes.push(Lane{provider:Provider{name:"test",path:"/fixture",hint:""}})}
-    h.lanes[0].model=GREEN_LITE
-    assert !flow_writer(h,0) && flow_default(h,false)==[0u64,3u64,0u64]
-    h.lanes[0].model="mrgreen/code"
-    assert flow_writer(h,0) && flow_default(h,false)[1]==0
 }

@@ -106,7 +106,7 @@ priv fn cyber_rpc(raw:str, mut phase:u64) -> str {
             _ => "2025-11-25",
         }
         phase = 1
-        return rpc_ok(id,"{\"capabilities\":{\"tools\":{},\"prompts\":{}},\"serverInfo\":{\"name\":\"mrgreen-cyber\",\"version\":\"0.6.1\"},\"protocolVersion\":\"$protocol\"}")
+        return rpc_ok(id,"{\"capabilities\":{\"tools\":{},\"prompts\":{}},\"serverInfo\":{\"name\":\"mrgreen-cyber\",\"version\":\"0.7.0\"},\"protocolVersion\":\"$protocol\"}")
     }
     if phase!=2 {return rpc_error(id,-32002)}
     if method=="tools/list" {return rpc_ok(id,rpc_tools())}

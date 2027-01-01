@@ -1,0 +1,235 @@
+namespace bloodcode
+
+// Paths are sorted and project-relative with '/' separators on every host.
+// Filter results and expanded folders never store a second copy of the tree.
+pub struct ProjectIndex {
+    paths: Vec<str> = [],
+    partial: bool = false,
+    priv keys: Vec<str> = [],
+}
+
+pub struct ExplorerRow {
+    path: str,
+    depth: u64,
+    folder: bool,
+    // For a folder, points to its first descendant. Open only file rows.
+    index: u64,
+}
+
+@derive(Copy)
+priv struct ExplorerBudget {
+    entries: u64 = 100000,
+    folders: u64 = 4096,
+    bytes: u64 = 16777216, // 16 MiB of relative paths before case folding
+}
+
+priv fn explorer_skip(name: str) -> bool {
+    name == "node_modules" || name == "target" || name == "build" || name == "dist" ||
+    name == "vendor" || name == "venv" || name == "__pycache__" || name == "DerivedData" ||
+    name == "Pods" || name.ends_with(".app") || name.ends_with(".framework") ||
+    name.ends_with(".xcarchive") || name.ends_with(".dSYM")
+}
+
+priv fn explorer_walk(dir: str, prefix: str, depth: u64, mut budget: ExplorerBudget,
+                      mut index: ProjectIndex) needs { std.sys.Fs } {
+    budget.folders -= 1
+    // Recheck directories before descent, including the root. Leaf kinds and
+    // Windows hidden attributes come from the listing, without opening files.
+    let meta = try { std.sys.Fs.lstat(dir)? } catch {
+        std.sys.IoError { .. } => { index.partial = true; return },
+    }
+    if !(meta.kind is .Dir) { index.partial = true; return }
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => { index.partial = true; return },
+    }
+    for entry in entries {
+        if budget.entries == 0 || index.paths.len() >= 50000 || budget.bytes == 0 {
+            index.partial = true
+            break
+        }
+        budget.entries -= 1
+        let name = entry.name
+        if entry.hidden || name.starts_with(".") || !valid_component(name) { continue }
+        if entry.kind is .Dir && !explorer_skip(name) {
+            if depth >= 32 || budget.folders == 0 { index.partial = true; continue }
+            let child = project_child(dir, name)
+            explorer_walk(child, std.path.join(prefix, name), depth + 1, mut budget, mut index)
+        } else if entry.kind is .File {
+            let path = std.path.join(prefix, name)
+            if path.len() > budget.bytes { budget.bytes = 0; index.partial = true; break }
+            budget.bytes -= path.len()
+            index.paths.push(move path)
+        }
+    }
+}
+
+priv fn explorer_fold(text: str) -> str {
+    if std.text.is_ascii(text) { return std.text.ascii_lower_str(text) }
+    let out = std.text.with_capacity(text.len())
+    for c in text.chars() { out.push_char(std.text.fold_char(c)) }
+    out
+}
+
+/// A bounded name-only snapshot. Refresh explicitly after creating files.
+pub fn index_project(root: str) -> ProjectIndex needs { std.sys.Fs } {
+    let index = ProjectIndex{}
+    if root.is_empty() { return index }
+    let budget = ExplorerBudget{}
+    explorer_walk(root, "", 0, mut budget, mut index)
+    index.paths.sort()
+    let keys = Vec.with_capacity<str>(index.paths.len())
+    for path in index.paths { keys.push(explorer_fold(path)) }
+    index.keys = move keys
+    index
+}
+
+/// Fold the query once. No disk I/O or per-candidate allocation on a built index.
+pub fn filter_files(index: ProjectIndex, query: str) -> Vec<u64> {
+    let limit = std.num.min(index.paths.len(), 300u64)
+    let found = Vec.with_capacity<u64>(limit)
+    let needle = explorer_fold(query.trim().replace("\\", "/"))
+    if needle.is_empty() {
+        for i in 0..limit { found.push(i) }
+        return found
+    }
+    let cached = index.keys.len() == index.paths.len()
+    for i in 0..index.paths.len() {
+        let hit = if cached { index.keys[i].contains(needle) }
+                  else { explorer_fold(index.paths[i]).contains(needle) }
+        if hit { found.push(i) }
+        if found.len() == limit { break }
+    }
+    found
+}
+
+// Every file under "lib/" is adjacent in lexicographic order. Jump over
+// collapsed folders without iterating over their descendants or splitting paths.
+priv fn explorer_after(paths: Vec<str>, first: u64, end: u64, prefix: str) -> u64 {
+    let lo = first + 1
+    if lo == end || !paths[lo].starts_with(prefix) { return lo }
+    let hi = end
+    while lo < hi {
+        let middle = lo + (hi - lo) / 2
+        if paths[middle].starts_with(prefix) { lo = middle + 1 } else { hi = middle }
+    }
+    lo
+}
+
+@derive(Copy)
+priv struct ExplorerRange { first: u64, end: u64, offset: u64, depth: u64 }
+
+priv fn explorer_level(paths: Vec<str>, expanded: Set<str>, span: ExplorerRange,
+                       mut rows: Vec<ExplorerRow>) {
+    // Folders before files even for prefix siblings such as app.txt and app/.
+    for pass in 0..2u64 {
+        let at = span.first
+        while at < span.end {
+            let path = paths[at]
+            let slash = std.bytes.find_byte(path, span.offset, path.len(), 47u8)
+            if slash == path.len() {
+                if pass == 1 {
+                    rows.push(ExplorerRow{path:path.clone(), depth:span.depth, folder:false, index:at})
+                }
+                at += 1
+            } else {
+                let next = explorer_after(paths, at, span.end, path[0..slash + 1])
+                if pass == 0 {
+                    let rel: view str = path[0..slash]
+                    rows.push(ExplorerRow{path:rel.to_owned(), depth:span.depth, folder:true, index:at})
+                    if expanded.contains(rel) {
+                        let sub = ExplorerRange{first:at, end:next, offset:slash + 1, depth:span.depth + 1}
+                        explorer_level(paths, expanded, sub, mut rows)
+                    }
+                }
+                at = next
+            }
+        }
+    }
+}
+
+/// Rebuild on expansion or refresh only. The renderer can slice the visible rows.
+pub fn explorer_rows(index: ProjectIndex, expanded: Set<str>) -> Vec<ExplorerRow> {
+    let rows = Vec.new<ExplorerRow>()
+    let root = ExplorerRange{first:0, end:index.paths.len(), offset:0, depth:0}
+    explorer_level(index.paths, expanded, root, mut rows)
+    rows
+}
+
+test "portable explorer skips links, hidden entries and generated folders" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("demo/src")?
+        std.sys.write_text("demo/src/Árbol.ΤΣ", "content")?
+        std.sys.write_text("demo/.env", "")?
+        std.sys.write_text("demo/README.md", "")?
+        std.sys.write_text("outside", "")?
+        for dir in ["build", "node_modules", "Packages.framework", ".store", "x.app"] {
+            std.sys.Fs.make_dir_all("demo/$dir")?
+            std.sys.write_text("demo/$dir/hidden", "")?
+        }
+        std.sys.Fs.symlink("../outside", "demo/link")?
+        std.sys.Fs.symlink("..", "demo/src/loop")?
+        std.sys.Fs.symlink("demo", "alias")?
+        let project = index_project("demo")
+        assert !project.partial
+        assert project.paths == ["README.md", "src/Árbol.ΤΣ"]
+        assert filter_files(project, "  rEaDME ") == [0u64]
+        assert filter_files(project, "SRC\\árb") == [1u64]
+        assert filter_files(project, "τς") == [1u64]
+        assert filter_files(project, "content").is_empty()
+        assert index_project("alias").partial && index_project("alias").paths.is_empty()
+        assert index_project("absent").partial
+        assert index_project("").paths.is_empty()
+    }
+}
+
+test "portable explorer budgets report incomplete results" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p/src")?
+        std.sys.write_text("p/one", "")?
+        std.sys.write_text("p/src/item", "")?
+        let tiny = ExplorerBudget{bytes:2}
+        let index = ProjectIndex{}
+        explorer_walk("p", "", 0, mut tiny, mut index)
+        assert index.partial && index.paths.is_empty()
+        for budget in [ExplorerBudget{entries:1}, ExplorerBudget{folders:1}] {
+            let bounds = budget
+            let part = ProjectIndex{}
+            explorer_walk("p", "", 0, mut bounds, mut part)
+            assert part.partial && part.paths.len() <= 1
+        }
+        let folder = "p"
+        for _ in 0..33u64 {
+            folder.push("/deep")
+            std.sys.Fs.make_dir_all(folder)?
+        }
+        std.sys.write_text("$folder/too-deep", "")?
+        let shallow = index_project("p")
+        assert shallow.partial && shallow.paths == ["one", "src/item"]
+    }
+}
+
+test "portable explorer hides collapsed branches and keeps original file indices" {
+    let index = ProjectIndex{paths:["A", "app.md", "app/a.txt", "app/ui/β", "apple/index", "z"]}
+    let open = Set.new<str>()
+    let _ = open.insert("app/ui")
+    let closed = explorer_rows(index, open)
+    assert closed.len() == 5 && closed[0].folder && closed[0].path == "app"
+    assert closed[1].folder && closed[1].path == "apple"
+    assert closed[2].index == 0 && !closed[2].folder
+    let _ = open.insert("app")
+    let rows = explorer_rows(index, open)
+    assert rows.len() == 8 && rows[1].path == "app/ui" && rows[1].depth == 1
+    assert rows[2].index == 3 && rows[2].depth == 2 && rows[2].path == "app/ui/β"
+    assert rows[3].path == "app/a.txt" && !rows[3].folder && rows[3].index == 2
+    assert filter_files(index, "APP/") == [2u64, 3u64]
+    assert explorer_rows(ProjectIndex{}, open).is_empty()
+}
+
+test "portable explorer limits matching rows without truncating the tree" {
+    let index = ProjectIndex{}
+    for i in 0..310u64 { index.paths.push("item$i") }
+    index.paths.sort()
+    assert filter_files(index, "").len() == 300
+    assert filter_files(index, "item").len() == 300
+    assert explorer_rows(index, Set.new<str>()).len() == 310
+}

@@ -1,0 +1,180 @@
+namespace bloodcode
+
+extern service Tk {
+    fn start() -> i32 = "bc_start"
+    fn stop() = "bc_stop"
+    fn path() -> std.ffi.CStr = "bc_path"
+    fn call(code:std.ffi.CStr,a:[u8],b:[u8],c:[u8],d:[u8]) -> Option<std.ffi.CStr> = "bc_call"
+}
+
+// Only static program literals enter the evaluator. Separate variables carry
+// data such as user text, relative paths and untrusted model responses.
+fn view_value(code:std.ffi.CStr,a:str="",b:str="",c:str="",d:str="") -> str needs {Tk} {
+    let .Some(raw) = Tk.call(code,a,b,c,d) else {return "\0"}
+    raw.to_str() ?? "\0"
+}
+fn view_do(code:std.ffi.CStr,a:str="",b:str="",c:str="",d:str="") needs {Tk} {
+    let _=view_value(code,a,b,c,d)
+}
+
+fn say(message:str) needs {Tk} { view_do(c"set status $$bcA",message) }
+fn alert_user(message:str) needs {Tk} { view_do(c"notice $$bcA",message) }
+
+struct OpenDoc {
+    id:str, path:str, original:Option<Page> = .None
+}
+struct Workspace {
+    root:str="", index:ProjectIndex=ProjectIndex{}, filter:str="",
+    expanded:Set<str> = Set.new<str>(), docs:Vec<OpenDoc> = [], next:u64=0, current:str=""
+}
+
+fn focused(w:Workspace,id:str) -> Option<u64> {
+    for i in 0..w.docs.len() {if w.docs[i].id==id {return .Some(i)}}
+    .None
+}
+fn file_name(w:Workspace) -> str {
+    let .Some(at)=focused(w,w.current) else {return ""}
+    w.docs[at].path.clone()
+}
+fn show_tree(w:Workspace) needs {Tk} {
+    let data=""
+    if w.filter.trim().is_empty() {
+        for row in explorer_rows(w.index,w.expanded) {
+            let folder=if row.folder {"1"} else {"0"}
+            let open=if row.folder && w.expanded.contains(row.path) {"1"} else {"0"}
+            data.push("${row.path}\t${row.depth}\t$folder\t$open\n")
+        }
+    } else {
+        for at in filter_files(w.index,w.filter) {
+            data.push("${w.index.paths[at]}\t0\t0\t0\n")
+        }
+    }
+    view_do(c"treeData $$bcA $$bcB $$bcC $$bcD",data,file_name(w),"${w.index.paths.len()}",if w.index.partial {"1"} else {"0"})
+}
+
+fn refresh_index(mut w:Workspace) needs {Tk,std.sys.Fs} {
+    if w.root.is_empty() {return}
+    w.index=index_project(w.root)
+    show_tree(w)
+}
+
+fn choose_tab(mut w:Workspace,id:str) needs {Tk} {
+    if focused(w,id).is_none() {return}
+    w.current=id.clone()
+    let path=file_name(w)
+    view_do(c"docShow $$bcA; selectFile $$bcB",id,path)
+    say(path)
+}
+
+fn open_doc(mut w:Workspace,path:str,fresh:bool) needs {Tk,std.sys.Fs} {
+    if !valid_relative(path) {alert_user("Elige un archivo dentro del proyecto.");return}
+    for i in 0..w.docs.len() {
+        if w.docs[i].path==path {
+            let id=w.docs[i].id.clone()
+            choose_tab(mut w,id)
+            return
+        }
+    }
+    let doc=OpenDoc{id:"${w.next}",path:path.clone()}
+    if !fresh {
+        let page=safe_open(w.root,path)
+        if page.error!="" {alert_user(page.error);return}
+        doc.original=.Some(move page)
+    }
+    let text=if doc.original is .Some(page) {page.text.clone()} else {""}
+    let id=doc.id.clone()
+    if view_value(c"docAdd $$bcA $$bcB $$bcC; returnOk",id,path,text)!="ok" {
+        alert_user("No se pudo abrir la vista del documento.")
+        return
+    }
+    w.next+=1
+    w.docs.push(move doc)
+    choose_tab(mut w,id)
+    if fresh {view_do(c"markNew $$bcA",id)}
+}
+
+fn save_doc(mut w:Workspace,i:u64,copy:bool) -> bool needs {Tk,std.sys.Fs} {
+    let path=if copy {view_value(c"askName $$bcA","Guardar copia")} else {w.docs[i].path.clone()}
+    if path.is_empty() {return false}
+    if !valid_relative(path) {alert_user("Indica una ruta relativa del proyecto.");return false}
+    if copy {
+        for doc in w.docs {
+            if doc.path==path {alert_user("El documento ya está abierto.");return false}
+        }
+    }
+    let body=view_value(c"docText $$bcA",w.docs[i].id)
+    if body.contains("\0") {alert_user("Texto no válido. No se guardó el documento.");return false}
+    let fresh=copy || w.docs[i].original.is_none()
+    let issue=if copy {safe_save(w.root,path,.None,body)}
+              else {safe_save(w.root,path,w.docs[i].original,body)}
+    if !issue.is_empty() {alert_user(issue);return false}
+    if fresh {refresh_index(mut w)}
+    if copy {open_doc(mut w,path,false)}
+    else {
+        let bom=if w.docs[i].original is .Some(old) {old.bom} else {false}
+        let eol=if w.docs[i].original is .Some(old) {old.eol.clone()}
+                else if std.os.target() is .Windows {"\r\n"} else {"\n"}
+        w.docs[i].original=.Some(Page{text:move body,bom,eol,error:""})
+        view_do(c"docSaved $$bcA",w.docs[i].id)
+    }
+    say("Guardado · $path")
+    true
+}
+
+fn before_close(mut w:Workspace,i:u64) -> bool needs {Tk,std.sys.Fs} {
+    if w.docs[i].original.is_some() && view_value(c"docDirty $$bcA",w.docs[i].id)=="0" {return true}
+    let choice=view_value(c"confirmClose $$bcA",w.docs[i].path)
+    choice=="no" || (choice=="yes" && save_doc(mut w,i,false))
+}
+fn close_tabs(mut w:Workspace) -> bool needs {Tk,std.sys.Fs} {
+    for i in 0..w.docs.len() {if !before_close(mut w,i) {return false}}
+    for doc in w.docs {view_do(c"docClose $$bcA",doc.id)}
+    w.docs=[]
+    w.current=""
+    true
+}
+fn close_tab(mut w:Workspace,id:str) needs {Tk,std.sys.Fs} {
+    let .Some(i)=focused(w,id) else {return}
+    if !before_close(mut w,i) {return}
+    view_do(c"docClose $$bcA",id)
+    let _=w.docs.try_remove(i)
+    if w.current==id {
+        w.current=""
+        if !w.docs.is_empty() {
+            let next=w.docs[if i<w.docs.len() {i} else {i-1}].id.clone()
+            choose_tab(mut w,next)
+        } else {view_do(c"selectFile {}");say("Proyecto abierto")}
+    }
+}
+
+fn reload_doc(mut w:Workspace,i:u64) needs {Tk,std.sys.Fs} {
+    let id=w.docs[i].id.clone()
+    if view_value(c"docDirty $$bcA",id)!="0" && view_value(c"confirmReload")!="yes" {return}
+    let page=safe_open(w.root,w.docs[i].path)
+    if !page.error.is_empty() {alert_user(page.error);return}
+    if view_value(c"docLoad $$bcA $$bcB; returnOk",id,page.text)=="ok" {w.docs[i].original=.Some(move page)}
+}
+
+fn check_disk(w:Workspace) needs {Tk,std.sys.Fs} {
+    for doc in w.docs {
+        let now=safe_open(w.root,doc.path)
+        let changed=if doc.original is .Some(page) {
+            !now.error.is_empty() || page.text!=now.text || page.bom!=now.bom ||
+            (page.text.contains("\n") && page.eol!=now.eol)
+        } else {now.error.is_empty()}
+        view_do(c"docExternal $$bcA $$bcB",doc.id,if changed {"1"} else {"0"})
+    }
+}
+
+fn paint_doc(w:Workspace,id:str) needs {Tk} {
+    let .Some(i)=focused(w,id) else {return}
+    if w.current!=id {return}
+    let text=view_value(c"docVisible $$bcA",id)
+    let spans=""
+    if text.len()<=131072 && !text.contains("\0") {
+        for tint in highlight(text,w.docs[i].path) {
+            spans.push("${tint.start} ${tint.size} ${tint.ink}\n")
+        }
+    }
+    view_do(c"docTints $$bcA $$bcB",id,spans)
+}

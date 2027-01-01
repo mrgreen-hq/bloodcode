@@ -7,32 +7,23 @@ import ast
 from pathlib import Path
 import re
 import sys
+from textwrap import dedent
 
 ROOT = Path(__file__).resolve().parents[1]
 # Keep the independent review record explicit. Change a pin here only after
 # checking the upstream release and the matching change in the build script.
-JARS = {
-    "com/fifesoft/rsyntaxtextarea/3.6.0/rsyntaxtextarea-3.6.0.jar":
-        "bf00ec1015798edd433c3dfadf0c34a12a395b8c010f8f9fd8ec6ff4f44eb94c",
-    "com/google/code/gson/gson/2.13.2/gson-2.13.2.jar":
-        "dd0ce1b55a3ed2080cb70f9c655850cda86c206862310009dcb5e5c95265a5e0",
-    "com/formdev/flatlaf/3.6.2/flatlaf-3.6.2.jar":
-        "32c79dee6d51341a3f8603598415841b4461fe535de2c34bcc8ee40e91e72267",
-    "com/google/errorprone/error_prone_annotations/2.41.0/error_prone_annotations-2.41.0.jar":
-        "a56e782b5b50811ac204073a355a21d915a2107fce13ec711331ad036f660fcc",
-}
-JAVA = "21.0.13.1+5"
-LIBERICA = {
-    "WINDOWS": "254c3c25cfa7320011a549ff2cdb5211c6a25b2499f6b9153d34c870a0ee4bd4",
-    "LINUX": "99d36865ef3d3ba73ce5a95cf59bef3f651e5fe29b5dffb3447a05d8426a13d8",
-    "SOURCE": "8c4d51dfd9e629330ff009f796f34a7e421d99af6d62e72817e316bc6cc0a687",
-}
+BLOOD_RELEASE = "https://github.com/anomalyco/blood/releases/download/v0.0.28/"
+LINUX = "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+WINDOWS = "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b"
+TK_MSI = "86f7c339a885a19306877281c058c8d49df713624b7ed686f66993e0d16ce5b1"
+# SHA-256 of security.encode({relative_posix_path: sha256_hex}) for the
+# 925 runtime files selected from the verified Windows Tcl/Tk installation.
+TK_FILES = "eef462a6886daccf6f3095ab33fd56d2843b4dcf4507a684702c623288a26440"
 BLOOD = "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
 WORKFLOWS = {"ci.yml", "release.yml"}
 ACTIONS = {
     "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
     "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
-    "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
 }
 
 
@@ -60,52 +51,89 @@ def binding(tree, name):
     return values[0]
 
 
-def download(tree, expected):
-    urls = [ast.unparse(node.args[0]) if node.args else "" for node in ast.walk(tree)
-            if isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "urlopen"]
-    require(urls == [expected], "Unexpected download source")
+def literal(tree, name, expected):
+    value = binding(tree, name)
+    require(ast.literal_eval(value) == expected and
+            (not isinstance(value, ast.Dict) or len(value.keys) == len(expected)), "Mismatch in " + name)
 
 
-def checks_digest(tree, comparison):
-    require(any(isinstance(node, ast.If) and isinstance(node.body[0], ast.Raise)
-                and ast.unparse(node.test) == comparison for node in ast.walk(tree)),
-            "Missing SHA-256 verification")
+def ensure_calls(tree, expected):
+    calls = {ast.dump(node) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    for expression in expected:
+        require(ast.dump(ast.parse(expression, mode="eval").body) in calls, "Missing verification or build step")
+
+
+def toolchain(root):
+    tree = ast.parse(load(root, "desktop/toolchain.py"))
+    literal(tree, "BASE", BLOOD_RELEASE + "blood-0.0.28-")
+    literal(tree, "TK", ("https://www.python.org/ftp/python/3.13.7/amd64/tcltk.msi", TK_MSI))
+    for name, suffix, sha in (("LINUX", "linux-x86_64.tar.gz", LINUX), ("WINDOWS", "windows-x86_64.zip", WINDOWS)):
+        pin = ast.parse(f'(BASE + "{suffix}", "{sha}")', mode="eval").body
+        require(ast.dump(binding(tree, name)) == ast.dump(pin), "Unexpected compiler origin or SHA-256")
+
+    # Check entire download and verification sequences in order. Merely finding
+    # a call to verify somewhere would also accept extraction before verification.
+    def procedure(name):
+        matches = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name]
+        require(len(matches) == 1, "Expected one definition of " + name)
+        return matches[0].body
+
+    def statements(body, source):
+        return [ast.dump(n) for n in body] == [ast.dump(n) for n in ast.parse(dedent(source)).body]
+
+    verify = procedure("verify")
+    require(verify and isinstance(verify[-1], ast.If) and isinstance(verify[-1].body[0], ast.Raise)
+            and ast.unparse(verify[-1].test) == "digest.hexdigest() != expected"
+            and statements(verify[:-1], '''
+                digest = hashlib.sha256()
+                with path.open("rb") as data:
+                    for block in iter(lambda: data.read(1024 * 1024), b""):
+                        digest.update(block)
+            '''), "Expected SHA-256 of the downloaded file")
+    require(statements(procedure("fetch"), '''
+        url, digest = pin
+        dest = folder / url.rsplit("/", 1)[1]
+        subprocess.run(["curl", "--disable", "--proto", "=https", "--proto-redir", "=https",
+                        "-fsSL", "--retry", "3", "-o", dest, url], check=True)
+        verify(dest, digest)
+        return dest
+    '''), "Expected HTTPS download and digest verification before extraction")
+    prepare = procedure("prepare")
+    require(len(prepare) >= 3 and statements(prepare[-3:-1], '''
+        package = fetch(output, WINDOWS if os.name == "nt" else LINUX)
+        subprocess.run(["tar", "-xf", package, "-C", compiler], check=True)
+    '''), "Expected verified compiler archive before extraction")
+    require(isinstance(prepare[-1], ast.If) and statements(prepare[-1].body[:2], '''
+        archive = fetch(output, TK)
+        subprocess.run(["msiexec.exe", "/a", archive, "/qn", "/norestart",
+                        "TARGETDIR=" + str(output / "tk")], check=True)
+    '''), "Expected verified Tcl/Tk administrative extraction")
+    require(sum(isinstance(n, ast.Call) and ast.unparse(n.func) == "subprocess.run"
+                for n in ast.walk(tree)) == 3, "Unexpected toolchain extraction steps")
 
 
 def desktop(root):
     build = ast.parse(load(root, "desktop/build.py"))
-    deps = binding(build, "DEPS")
-    require(isinstance(deps, ast.Dict) and len(deps.keys) == len(JARS)
-            and ast.literal_eval(deps) == JARS, "Maven pin mismatch")
-    download(build, "'https://repo.maven.apache.org/maven2/' + path")
-    for value in ["data", "dep.read_bytes()"]:
-        checks_digest(build, f"hashlib.sha256({value}).hexdigest() != digest")
-
+    literal(build, "SHARED", ("agent_safety", "cyber_tools", "cyber_mcp", "disk", "lex", "mrgreen", "transport"))
+    literal(build, "VIEWS", ("explorer", "editor", "agents", "cyber", "shell"))
+    ensure_calls(build, [
+        'os.environ.update(BLOOD_OFFLINE="1", BLOOD_CPU="generic")',
+        'subprocess.check_output([blood, "version"], text=True).startswith("blood 0.0.28 ")',
+        'run(blood, "test", "--release", "--engine", "native", "--guard")',
+        'run(blood, "build", "--release", "bloodcode.main", "-o", str(folder / name))',
+    ])
     package = ast.parse(load(root, "desktop/package.py"))
-    declarations = {
-        "JAVA": repr(JAVA),
-        "BASE_URL": 'f"https://download.bell-sw.com/java/{JAVA}/"',
-        "WINDOWS": 'f"bellsoft-jre{JAVA}-windows-amd64.zip"',
-        "LINUX": 'f"bellsoft-jre{JAVA}-linux-amd64.tar.gz"',
-        "SOURCE": 'f"bellsoft-jdk{JAVA}-src.tar.gz"',
-    }
-    for name, expected in declarations.items():
-        require(ast.dump(binding(package, name)) == ast.dump(ast.parse(expected, mode="eval").body),
-                "Unexpected Liberica declaration: " + name)
-    pins = binding(package, "SHA256")
-    require(isinstance(pins, ast.Dict) and len(pins.keys) == len(LIBERICA)
-            and all(isinstance(k, ast.Name) and isinstance(v, ast.Constant)
-                    and LIBERICA.get(k.id) == v.value for k, v in zip(pins.keys, pins.values))
-            and {k.id for k in pins.keys} == LIBERICA.keys(), "Liberica pin mismatch")
-    download(package, "BASE_URL + name")
-    checks_digest(package, "digest.hexdigest() != expected")
-    for value in ["target", "partial"]:
-        require(any(isinstance(node, ast.Expr) and ast.unparse(node.value) == f"verify({value}, SHA256[name])"
-                    for node in ast.walk(package)), "Missing Liberica download or cache check")
+    literal(package, "SKILLS", ("triage", "timeline", "remediation"))
+    literal(package, "DLLS", ("tcl86t.dll", "tk86t.dll", "zlib1.dll"))
+    literal(package, "BLOOD_NOTICES", ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"))
+    literal(package, "TK_REQUIRED", ("tcl8.6/init.tcl", "tk8.6/tk.tcl", "tk8.6/ttk/ttk.tcl", "tk8.6/license.terms"))
+    literal(package, "MSGCAT", "tcl8/8.5/msgcat-1.6.1.tm")
+    for tree in (build, package):
+        require(not any(isinstance(node, ast.Call) and ast.unparse(node.func).split(".")[-1] == "urlopen"
+                        for node in ast.walk(tree)), "Only toolchain setup should download files")
     release = ast.parse(load(root, "scripts/release.py"))
-    require(ast.literal_eval(binding(release, "SOURCE_SHA")) == LIBERICA["SOURCE"]
-            and ast.literal_eval(binding(release, "SOURCE")) == f"bellsoft-jdk{JAVA}-src.tar.gz",
-            "Published runtime source differs from build")
+    literal(release, "PACKAGES",
+            {"linux": "linux-x64.tar.gz", "windows": "windows-x64.zip", "macos": "macos-arm64.zip"})
 
 
 def macos(text):
@@ -120,6 +148,7 @@ def macos(text):
     require(steps[pos + 1:pos + 3] == [f'echo "{BLOOD}  $archive" | shasum -a 256 -c -',
                                       'tar -xzf "$archive" -C "$tool"'],
             "Expected Blood SHA-256 verification before extraction")
+    require("python3 -B scripts/security.py --profile macos" in commands, "Missing macOS MCP check")
 
 
 def workflow(name, text):
@@ -145,6 +174,15 @@ def workflow(name, text):
                 and "    branches: [main]" in filters
                 and "    types: [opened, synchronize, reopened, ready_for_review]" in filters,
                 "Expected main PR scope and draft guards")
+        require(not any("continue-on-error:" in line for line in lines), "CI tests must block promotion on failure")
+        harness = "-B scripts/security.py --profile desktop --package"
+        for current, following, command in (
+                ("desktop", "windows", f'xvfb-run -a python3 {harness} "$RUNNER_TEMP/BloodCode"'),
+                ("windows", "macos", rf'python {harness} "$dir\BloodCode"')):
+            job = lines[lines.index(f"  {current}:"):lines.index(f"  {following}:")]
+            test = "          " + command
+            upload = next((i for i, line in enumerate(job) if "uses: actions/upload-artifact@" in line), -1)
+            require(test in job and job.index(test) < upload, "Expected extracted package tests before upload")
     else:
         require(filters == ["    tags: ['v*.*.*']"] and
                 "    if: github.repository == 'mrgreen-hq/bloodcode' && github.ref_type == 'tag' && !github.event.deleted"
@@ -162,6 +200,7 @@ def workflow(name, text):
 def check(root=ROOT):
     try:
         root = root.resolve()
+        toolchain(root)
         desktop(root)
         macos(load(root, "scripts/macos.sh"))
         directory = root / ".github/workflows"
@@ -181,4 +220,4 @@ if __name__ == "__main__":
         check()
     except SupplyError as error:
         sys.exit(f"BloodCode supply checks failed: {error}")
-    print("BloodCode supply checks OK: 4 JARs, Liberica JREs and sources, Blood, PR and release workflows")
+    print("BloodCode supply checks OK: Blood, Tcl/Tk, native packages, PR and release workflows")

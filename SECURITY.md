@@ -19,7 +19,9 @@ Esta política cubre el editor, sus adaptadores de agentes, el proceso de compil
 
 ## Protección de las tareas de agentes
 
-Desde la versión 0.6.1, en **Agentes → Revisión de seguridad…**, usa **⇧⌘U** en [macOS](docs/macos.md#revisar-una-tarea-antes-de-compartirla) o **Ctrl+Mayús+U** en [Windows y Linux](docs/desktop.md#revisar-una-tarea-antes-de-compartirla). La revisión es local. **Añadir al borrador** prepara una consulta defensiva sin enviarla. El envío requiere una confirmación independiente.
+Usa **Agentes → Revisión de seguridad** con **⇧⌘U** en [macOS](docs/macos.md#revisar-una-tarea-antes-de-compartirla) o **Agentes → Revisión local** con **Ctrl+Mayús+U** en [Windows y Linux](docs/desktop.md#revisar-una-tarea-antes-de-compartirla). Puedes añadir indicaciones al borrador sin enviarlo. El envío requiere una confirmación independiente.
+
+Abre proyectos de confianza. Evita carpetas en las que otro proceso pueda reemplazar directorios o archivos durante el guardado. En Windows conserva las bibliotecas junto al ejecutable en una ubicación protegida. En Linux usa las bibliotecas de tu distribución. La configuración de MCP debe apuntar a la ruta absoluta del ejecutable que verificaste.
 
 El editor aplica los controles al enviar, aunque no hayas abierto el menú de revisión.
 

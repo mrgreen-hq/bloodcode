@@ -1,5 +1,0 @@
-#!/bin/sh
-set -eu
-launcher=$(readlink -f -- "$0")
-home=$(dirname -- "$launcher")
-exec "$home/runtime/bin/java" -jar "$home/BloodCode.jar" "$@"

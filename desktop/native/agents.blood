@@ -1,0 +1,493 @@
+namespace bloodcode
+
+// Provider IDs match the native editor. A key belongs to one confirmed
+// transaction only, never to preferences, argv or an on-disk config.
+struct AgentRequest {
+    provider:u64, model:str="", prompt:str="", edit:bool=false,
+    root:str="", program:str="", key:str=""
+}
+
+priv const AGENT_LIMIT:u64 = 131072
+priv const AGENT_BUDGET:u64 = 300_000_000_000
+
+// The window owns one linear job. Always defer finish_agent(move job).
+struct AgentJob {
+    priv child:Option<std.sys.IoChild> = .None,
+    priv bytes:std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv kind:u64=2, priv started:u64=0, priv key:str="", priv policy:str=""
+}
+
+priv fn agent_windows_path(path:str) -> bool {
+    // Require a drive root. Reject UNC, device aliases, alternate streams
+    // and special characters with the same rules used by the editor.
+    if path.len()<3 || !std.text.is_ascii_alpha(path.byte(0)) || path.byte(1)!=':' ||
+       (path.byte(2)!='\\' && path.byte(2)!='/') {return false}
+    if path.len()==3 {return true}
+    let end=if path.ends_with("/") || path.ends_with("\\") {path.len()-1} else {path.len()}
+    let relative=path[3..end].clone().replace("\\","/")
+    valid_relative(relative)
+}
+
+priv fn agent_absolute(path:str) -> bool {
+    if path.is_empty() || path.contains("\0") || path.contains("\n") || path.contains("\r") {return false}
+    if std.os.target() is .Windows {return agent_windows_path(path)}
+    std.path.is_abs_in(std.path.host_flavor(),path)
+}
+
+priv fn agent_model(r:AgentRequest) -> bool {
+    if r.model.len()>160 {return false}
+    if r.provider==4 {return green_models().contains(r.model)}
+    if green_requested(r.model) {return r.provider==0 && green_claude_models().contains(r.model)}
+    if !agent_risk(r.model).is_empty() {return false}
+    for i in 0..r.model.len() {
+        let c=r.model.byte(i)
+        if std.text.is_ascii_alnum(c) {continue}
+        if i==0 || !(c=='.' || c=='_' || c=='/' || c=='+' || c==':' || c=='#' || c=='-' || c=='@') {
+            return false
+        }
+    }
+    true
+}
+
+// Safe to call before the key dialog. No disk or network access.
+fn verify_request(r:AgentRequest) -> str {
+    if r.provider>4 || !agent_model(r) {return "Elige un modelo válido para este proveedor."}
+    if r.edit && (r.provider==4 || r.model==GREEN_LITE) {return "Este modelo solo admite consultas de texto."}
+    if r.prompt.len()>96000 {return "Reduce la tarea y su contexto a 96 kB."}
+    if r.prompt.trim().is_empty() {return "Escribe una tarea."}
+    if r.model==GREEN_LITE && !lite_prompt_valid(r.prompt) {return "Lite admite hasta 10 000 unidades UTF-16."}
+    let risk=agent_risk(r.prompt)
+    if !risk.is_empty() {return agent_risk_message(risk)}
+    if !r.key.is_empty() && (r.prompt.contains(r.key) || r.model.contains(r.key)) {
+        return "Retira la clave de la tarea y del modelo."
+    }
+    if r.provider!=4 {
+        if !agent_absolute(r.root) {return "Abre una carpeta de proyecto."}
+        if !agent_absolute(r.program) {return "Elige un ejecutable de confianza con ruta absoluta."}
+        if std.os.target() is .Windows {
+            if !std.text.ascii_lower_str(r.program).ends_with(".exe") {return "Elige un ejecutable .exe."}
+            let units=0u64
+            for c in r.prompt.chars() {units+=if c>65535 {2u64} else {1u64}}
+            if units>15000 {return "Reduce la tarea de la CLI a 15 000 unidades UTF-16."}
+        }
+    }
+    ""
+}
+
+priv fn agent_credentials(r:AgentRequest) -> str {
+    if r.provider==4 {
+        let problem=green_problem(r.model,r.key)
+        if !problem.is_empty() {return problem}
+        return http_problem(if r.model==GREEN_LITE {1u64} else {0u64},green_base(r.model),r.model,r.key)
+    }
+    if r.provider==0 && green_requested(r.model) {return green_claude_problem(r.model,r.key,r.edit)}
+    if !r.key.is_empty() {return "Esta CLI usa su propia cuenta. Deja la clave de MrGreen en blanco."}
+    ""
+}
+
+priv const AGENT_AGY_REVIEW:str = r#"{"toolPermission":"request-review","allowNonWorkspaceAccess":false,"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}"#
+priv const AGENT_AGY_EDIT:str = r#"{"toolPermission":"request-review","allowNonWorkspaceAccess":false,"permissions":{"deny":["command(*)","mcp(*)"]}}"#
+
+// green_args also calls this adapter. The portable editor never attaches
+// third-party MCP servers to a CLI using MrGreen credentials.
+fn arguments(id:u64,prompt:str,model:str,config:str,edit:bool) -> Vec<str> {
+    if id>3 || !config.is_empty() || prompt.contains("\0") || model.contains("\0") {return []}
+    let args:Vec<str> = match id {
+        0 => ["--print","--output-format","text","--no-session-persistence","--restricted",
+              "--disable-slash-commands","--strict-mcp-config","--permission-mode",
+              if edit {"acceptEdits"} else {"plan"},"--tools",
+              if edit {"Read,Glob,Grep,Edit,Write"} else {"Read,Glob,Grep"}],
+        1 => ["run","--standalone","--log-level","none","--agent",if edit {"build"} else {"plan"}],
+        2 => ["--mode",if edit {"accept-edits"} else {"plan"},"--sandbox","--print-timeout","5m",
+              "--disable-slash-commands","--settings",if edit {AGENT_AGY_EDIT} else {AGENT_AGY_REVIEW}],
+        _ => ["exec","--sandbox",if edit {"workspace-write"} else {"read-only"},
+              "--ephemeral","--ignore-user-config","--skip-git-repo-check","--color","never"],
+    }
+    if !model.is_empty() {args.push("--model");args.push(model.clone())}
+    args.push(if id==2 {"-p"} else {"--"})
+    args.push(prompt.clone())
+    args
+}
+
+priv fn agent_open_config(edit:bool) -> str {
+    let policy = r#"{"mcp":{"servers":{}},"policies":[{"action":"mcp.use","resource":"*","effect":"deny"}]"#
+    if !edit {
+        let rules = r#"[{"action":"*","resource":"*","effect":"deny"},{"action":"read","resource":"*","effect":"allow"},{"action":"glob","resource":"*","effect":"allow"},{"action":"grep","resource":"*","effect":"allow"},{"action":"read","resource":"*.env*","effect":"deny"},{"action":"edit","resource":"*","effect":"deny"},{"action":"shell","resource":"*","effect":"deny"},{"action":"subagent","resource":"*","effect":"deny"},{"action":"external_directory","resource":"*","effect":"deny"}]"#
+        policy.push(",\"permissions\":$rules,\"agents\":{\"plan\":{\"permissions\":$rules}}")
+    }
+    policy.push("}")
+    policy
+}
+
+priv fn agent_unlink(path:str) needs {std.sys.Fs} {
+    if path.is_empty() {return}
+    try {std.sys.Fs.remove(path)?} catch {std.sys.IoError {..} => return}
+}
+
+priv fn agent_write_config(folder:str,edit:bool) -> str needs {std.sys.Fs} fails {std.sys.IoError} {
+    if !agent_absolute(folder) {return ""}
+    let (pid,seed)=std.sys.Fs.temp_seed("bloodcode-agent")
+    let name=std.os.temp_name(folder,"bloodcode-agent",pid,seed)
+    let path="$name.json"
+    let fd=std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384)?
+    errdefer agent_unlink(path)
+    let data=agent_open_config(edit)
+    try {std.sys.Fs.write_all(fd,data)?} catch {
+        std.sys.IoError {..} => {std.sys.Fs.close_quiet(move fd);agent_unlink(path);return ""},
+    }
+    std.sys.Fs.close(move fd)?
+    path
+}
+
+priv fn agent_windows_root() -> str needs {std.sys.Env} {
+    let system=std.sys.Env.var_non_empty("SystemRoot") ?? ""
+    if agent_windows_path(system) && !system.contains(";") {system.clone()} else {"C:\\Windows"}
+}
+
+// Build an allowlist without enumerating the editor's environment. Even a
+// non-MrGreen CLI must use its own signed-in profile, not shell credentials.
+priv fn agent_clean_env(profile:bool) -> Vec<str> needs {std.sys.Env} {
+    let env=Vec.new<str>()
+    if std.os.target() is .Windows {
+        let system=agent_windows_root()
+        env.push("SystemRoot=$system")
+        env.push("WINDIR=$system")
+        env.push("PATH=$system\\System32;$system")
+        if profile {
+            for name in ["USERPROFILE","LOCALAPPDATA","APPDATA","TEMP","TMP"] {
+                if std.sys.Env.var_non_empty(name) is .Some(value) && agent_absolute(value) {
+                    env.push("$name=$value")
+                }
+            }
+        }
+    } else {
+        env.push("PATH=/usr/local/bin:/usr/bin:/bin")
+        env.push("LANG=C.UTF-8")
+        if profile && std.sys.Env.var_non_empty("HOME") is .Some(home) && agent_absolute(home) {
+            env.push("HOME=$home")
+        }
+    }
+    env
+}
+
+priv fn agent_cli_env(r:AgentRequest,policy:str) -> Vec<str> needs {std.sys.Env} {
+    let env=agent_clean_env(true)
+    if r.provider==0 && green_requested(r.model) {
+        for entry in green_env(r.model,r.key,r.edit) {env.push(entry.clone())}
+        return env
+    }
+    env.push("TERM=dumb")
+    env.push("NO_COLOR=1")
+    env.push("PWD=${r.root}")
+    if !policy.is_empty() {env.push("OPENCODE_CONFIG=$policy")}
+    env
+}
+
+priv fn agent_program(path:str) -> str needs {std.sys.Fs} {
+    if !agent_absolute(path) {return ""}
+    let program=std.path.resolve(path) ?? ""
+    if !agent_absolute(program) {return ""}
+    let st=try {std.sys.Fs.lstat(program)?} catch {std.sys.IoError {..} => return ""}
+    if !(st.kind is .File) {return ""}
+    if std.os.target() is .Windows {
+        if !std.text.ascii_lower_str(program).ends_with(".exe") {return ""}
+    } else if (st.mode & 0o111u16)==0u16 || (st.mode & 0o002u16)!=0u16 {return ""}
+    program
+}
+
+priv fn agent_curl() -> str needs {std.sys.Env} {
+    if std.os.target() is .Windows {"${agent_windows_root()}\\System32\\curl.exe"} else {"/usr/bin/curl"}
+}
+
+fn agent_running(job:AgentJob) -> bool {job.child.is_some()}
+
+priv fn agent_reset(mut job:AgentJob) needs {std.sys.Fs} {
+    agent_unlink(job.policy)
+    job.policy=""
+    job.key=""
+    job.bytes=std.bytes.Bytes.new()
+    job.started=0
+}
+
+fn finish_agent(move job:AgentJob) needs {std.sys.Process,std.sys.Fs} {
+    let AgentJob{child,bytes:_,kind:_,started:_,key:_,policy}=move job
+    if move child is .Some(c) {std.sys.IoChild.abort(move c)}
+    agent_unlink(policy)
+}
+
+fn cancel_agent(mut job:AgentJob) needs {std.sys.Process,std.sys.Fs} {
+    let old=std.Option.take(mut job.child)
+    if move old is .Some(c) {std.sys.IoChild.abort(move c)}
+    agent_reset(mut job)
+}
+
+priv fn agent_attach(mut job:AgentJob,move child:std.sys.IoChild) needs {std.sys.Process} {
+    let old=std.mem.replace(mut job.child,.Some(move child))
+    if move old is .Some(c) {std.sys.IoChild.abort(move c)}
+}
+
+// curl reads only the fixed HTTP config from stdin. CLI launches never use
+// the shell and cannot consume editor keystrokes or write raw diagnostics.
+priv fn agent_spawn(mut job:AgentJob,cmd:std.sys.Command,config:str) -> str needs {std.sys.Process,std.sys.Clock} {
+    let opts=std.sys.SpawnOptions{stdin:if config.is_empty() {.Null} else {.Pipe},
+        stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true}
+    let child=try {std.sys.spawn_io(cmd,opts)?} catch {
+        std.sys.IoError {..} => return "No se pudo iniciar el proceso. Revisa los permisos y la longitud de la tarea.",
+    }
+    if !config.is_empty() {
+        try {std.sys.IoChild.write_all(mut child,config)?} catch {
+            std.sys.IoError {..} => {
+                std.sys.IoChild.abort(move child)
+                return "No se pudo preparar la solicitud."
+            },
+        }
+        std.sys.IoChild.close_stdin(mut child)
+    }
+    agent_attach(mut job,move child)
+    job.started=std.sys.Clock.now()
+    ""
+}
+
+fn start_agent(mut job:AgentJob,r:AgentRequest) -> str needs {std.sys.Fs,std.sys.Env,std.sys.Process,std.sys.Clock} {
+    if agent_running(job) {return "Ya hay una tarea en curso."}
+    let problem=verify_request(r)
+    if !problem.is_empty() {return problem}
+    let credentials=agent_credentials(r)
+    if !credentials.is_empty() {return credentials}
+    let direct=r.provider==4
+    let program=agent_program(if direct {agent_curl()} else {r.program.clone()})
+    if program.is_empty() {
+        return if direct {"No se encontró curl del sistema. Revisa su instalación."}
+               else {"Elige un ejecutable local de confianza con permisos válidos."}
+    }
+    let cmd=std.sys.command(program)
+    cmd.timeout_ns=AGENT_BUDGET
+    let config=""
+    if direct {
+        job.kind=if r.model==GREEN_LITE {1u64} else {0u64}
+        config=http_config(job.kind,green_base(r.model),r.model,r.key,r.prompt)
+        if config.is_empty() {return "Comprueba el modelo y la clave de MrGreen."}
+        cmd.args=["--disable","--config","-"]
+        cmd.cwd=if std.os.target() is .Windows {agent_windows_root()} else {"/"}
+        cmd.env=.Some(agent_clean_env(false))
+    } else {
+        job.kind=2
+        let root=std.path.resolve(r.root) ?? ""
+        if !agent_absolute(root) {return "Elige una carpeta local del proyecto."}
+        let st=try {std.sys.Fs.lstat(root)?} catch {std.sys.IoError {..} => return "Revisa la carpeta del proyecto."}
+        if !(st.kind is .Dir) {return "Abre una carpeta de proyecto."}
+        cmd.cwd=root
+        cmd.args=if r.provider==0 && green_requested(r.model) {green_args(r.model,r.prompt,r.edit)}
+                 else {arguments(r.provider,r.prompt,r.model,"",r.edit)}
+        if cmd.args.is_empty() {return "Revisa la CLI y el modelo."}
+        if r.provider==1 {
+            job.policy=agent_write_config(std.sys.temp_dir(),r.edit) ?? ""
+            if job.policy.is_empty() {return "No se pudo preparar la política de OpenCode."}
+        }
+        cmd.env=.Some(agent_cli_env(r,job.policy))
+    }
+    let error=agent_spawn(mut job,cmd,config)
+    if !error.is_empty() {agent_reset(mut job);return error}
+    job.key=r.key.clone()
+    ""
+}
+
+priv fn agent_response(job:AgentJob) -> str {
+    let raw=job.bytes.to_str() ?? ""
+    let text=if job.kind==2 {raw.clone()} else {http_reply(job.kind,raw)}
+    if text.trim().is_empty() {return "El agente no devolvió un mensaje válido."}
+    if (!job.key.is_empty() && text.contains(job.key)) || !agent_risk(text).is_empty() {
+        return "Se ocultó la respuesta por seguridad."
+    }
+    text
+}
+
+fn poll_agent(mut job:AgentJob) -> Option<str> needs {std.sys.Fs,std.sys.Process,std.sys.Clock} {
+    let .Some(child)=std.Option.take(mut job.child) else {return .None}
+    if std.sys.Clock.now()-job.started>=AGENT_BUDGET {
+        std.sys.IoChild.abort(move child)
+        agent_reset(mut job)
+        return .Some("Se agotó el tiempo de la tarea.")
+    }
+    let count=try {std.sys.IoChild.read_stdout_within(mut child,mut job.bytes,0)?} catch {
+        std.sys.IoError {kind:.TimedOut,..} => {agent_attach(mut job,move child);return .None},
+        std.sys.IoError {..} => {
+            std.sys.IoChild.abort(move child)
+            agent_reset(mut job)
+            return .Some("No se pudo leer la respuesta del agente.")
+        },
+    }
+    if job.bytes.len()>AGENT_LIMIT {
+        std.sys.IoChild.abort(move child)
+        agent_reset(mut job)
+        return .Some("La respuesta supera el límite de 128 KiB.")
+    }
+    if count!=0 {agent_attach(mut job,move child);return .None}
+    let exited=try {std.sys.IoChild.try_wait(mut child)?} catch {
+        std.sys.IoError {..} => {
+            std.sys.IoChild.abort(move child)
+            agent_reset(mut job)
+            return .Some("No se pudo completar la tarea.")
+        },
+    }
+    if exited.is_none() {agent_attach(mut job,move child);return .None}
+    let code=std.sys.IoChild.close_exit(move child) ?? .Unknown
+    let result=if code is .Code(0) {agent_response(job)}
+               else if job.kind==2 {"La CLI falló. Comprueba el modelo, la versión y la autenticación."}
+               else {"La solicitud falló. Comprueba la conexión y el acceso al modelo."}
+    agent_reset(mut job)
+    .Some(result)
+}
+
+test "portable agents accept only local drive paths on Windows" {
+    for good in ["C:\\","C:/Users/Test User/","d:\\Apps\\Mi editor\\agente.EXE"] {
+        assert agent_windows_path(good)
+    }
+    for bad in ["", "C:app.exe","\\app.exe","\\\\share\\app.exe","\\\\?\\C:\\app.exe",
+                "C:/app:extra.exe","C:\\NUL.exe","C:/../app.exe","C:/tmp./app.exe","C:/a\nb.exe"] {
+        assert !agent_windows_path(bad)
+    }
+}
+
+test "portable agents isolate model keys from the shell and one another" {
+    provide {std.sim.SimEnvStore(),std.sim.SimSysEnv} {
+        for name in ["MRGREEN_API_KEY","ANTHROPIC_API_KEY","OPENAI_API_KEY","HTTPS_PROXY",
+                     "ANTHROPIC_BASE_URL","OPENCODE_CONFIG","NODE_OPTIONS","PATH","SystemRoot"] {
+            std.sim.EnvCtrl.set(name,"shell-fixture")
+        }
+        let r=AgentRequest{provider:0,model:"mrgreen/code",prompt:"consulta",key:"fixture-private"}
+        let paid=agent_cli_env(r,"")
+        assert paid.contains("ANTHROPIC_API_KEY=fixture-private")
+        r.provider=1
+        r.model=""
+        r.key=""
+        let other=agent_cli_env(r,"test-policy.json")
+        assert other.contains("OPENCODE_CONFIG=test-policy.json")
+        assert !other.contains("ANTHROPIC_API_KEY=fixture-private")
+        for env in [agent_clean_env(false),paid,other] {
+            for line in env {assert !line.contains("shell-fixture")}
+        }
+    }
+}
+
+test "portable agent requests enforce destinations and paid credentials" {
+    let r=AgentRequest{provider:4,model:GREEN_LITE,prompt:"consulta"}
+    assert verify_request(r).is_empty() && agent_credentials(r).is_empty()
+    r.key="fixture-private"
+    assert !agent_credentials(r).is_empty()
+    r.key=""
+    r.edit=true
+    assert !verify_request(r).is_empty()
+    r.edit=false
+    for model in green_models() {
+        if model==GREEN_LITE {continue}
+        r.model=model.clone()
+        assert verify_request(r).is_empty() && !agent_credentials(r).is_empty()
+        r.key="bloodcode-public"
+        assert !agent_credentials(r).is_empty()
+        r.key="fixture-private"
+        assert agent_credentials(r).is_empty()
+        r.prompt="consulta ${r.key}"
+        assert !verify_request(r).is_empty()
+        r.prompt="consulta"
+        r.key=""
+    }
+    r.model=GREEN_LITE
+    r.prompt="a".repeat(10001)
+    assert !verify_request(r).is_empty()
+    r.prompt="password=synthetic-value"
+    assert !verify_request(r).is_empty()
+    r.prompt="consulta"
+    r.model="mrgreen/unregistered"
+    assert !verify_request(r).is_empty()
+    r.provider=3
+    r.model=GREEN_LITE
+    assert !agent_model(r)
+    r.model="myvendor/chat-1.0"
+    assert agent_model(r)
+    r.model="--bad"
+    assert !agent_model(r)
+}
+
+test "portable agent arguments isolate prompts and permissions" {
+    let prompt="--test literal | 'ejemplo' €"
+    for id in 0..4u64 {
+        let args=arguments(id,prompt,"","",false)
+        assert args[args.len()-1]==prompt && args[args.len()-2]==if id==2 {"-p"} else {"--"}
+        assert !args.contains("build") && !args.contains("workspace-write") && !args.contains("acceptEdits")
+    }
+    assert arguments(1,prompt,"","",false).contains("--standalone")
+    assert arguments(3,prompt,"","",false).contains("--ignore-user-config")
+    let lite=green_args(GREEN_LITE,prompt,false)
+    assert lite[0]=="--bare" && lite.contains("") && lite[lite.len()-1]==prompt
+    assert green_args(GREEN_LITE,prompt,true).is_empty()
+    assert !agent_open_config(true).contains("subagent")
+    assert agent_open_config(false).contains("external_directory")
+    assert agent_open_config(false).contains("mcp.use")
+}
+
+priv fn settle_agent(mut job:AgentJob) -> str needs {std.sys.Clock,std.sys.Fs,std.sys.Process} {
+    for _ in 0..500u64 {
+        if poll_agent(mut job) is .Some(reply) {return reply}
+        std.time.sleep(std.time.millis(5))
+    }
+    "pending"
+}
+
+test "portable agent polls an isolated process, filters replies and cancels" {
+    provide {std.sys.Host} {
+        let job=AgentJob{}
+        defer finish_agent(move job)
+        assert !agent_running(job) && poll_agent(mut job).is_none()
+        let direct=AgentRequest{provider:4,model:"mrgreen/code",prompt:"prueba"}
+        assert !start_agent(mut job,direct).is_empty() && !agent_running(job)
+        // Probe stdout with no remote request, including on Windows where
+        // the POSIX fixture programs below are not available.
+        let curl=agent_curl()
+        let available=try {std.sys.Fs.lstat(curl)?.kind is .File} catch {std.sys.IoError {..} => false}
+        if available {
+            let binary=agent_program(curl)
+            assert !binary.is_empty()
+            let cmd=std.sys.command(binary)
+            cmd.env=.Some(agent_clean_env(false))
+            cmd.args=["--disable","--version"]
+            assert agent_spawn(mut job,cmd,"").is_empty()
+            assert settle_agent(mut job).contains("curl")
+            assert agent_spawn(mut job,cmd,"").is_empty()
+            cancel_agent(mut job)
+            assert !agent_running(job)
+        }
+        if std.os.target() is .Windows {return}
+        let r=AgentRequest{provider:0,model:"mrgreen/code",root:"/tmp",program:"/bin/echo",
+                           key:"fixture-private",prompt:"--literal example"}
+        assert start_agent(mut job,r).is_empty()
+        assert agent_running(job) && !start_agent(mut job,r).is_empty()
+        let reply=settle_agent(mut job)
+        assert reply.contains("--bare") && reply.contains(r.prompt) && !reply.contains(r.key)
+        assert !agent_running(job) && job.key.is_empty()
+        r.provider=1
+        r.model=""
+        r.key=""
+        assert start_agent(mut job,r).is_empty() && !job.policy.is_empty()
+        let path=job.policy.clone()
+        assert std.sys.Fs.read_text(path)?.contains("mcp.use")
+        assert settle_agent(mut job).contains("--standalone")
+        assert (std.sys.Fs.read_text(path) ?? "").is_empty()
+        let cat=std.sys.command("/bin/cat")
+        assert agent_spawn(mut job,cat,"texto sin archivos").is_empty()
+        assert settle_agent(mut job)=="texto sin archivos"
+        assert agent_spawn(mut job,cat,"password=synthetic-value").is_empty()
+        let hidden=settle_agent(mut job)
+        assert hidden.contains("seguridad") && !hidden.contains("synthetic")
+        assert agent_spawn(mut job,cat,"disallowed fixture-private").is_empty()
+        job.key="fixture-private"
+        assert settle_agent(mut job).contains("seguridad") && job.key.is_empty()
+        assert agent_spawn(mut job,cat,"a".repeat(AGENT_LIMIT+1)).is_empty()
+        assert settle_agent(mut job).contains("128 KiB") && !agent_running(job)
+        let sleep=std.sys.command("/bin/sleep")
+        sleep.args=["5"]
+        assert agent_spawn(mut job,sleep,"").is_empty() && poll_agent(mut job).is_none()
+        cancel_agent(mut job)
+        assert !agent_running(job) && poll_agent(mut job).is_none()
+    }
+}

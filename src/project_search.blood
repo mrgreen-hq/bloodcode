@@ -1,0 +1,111 @@
+namespace bloodcode
+
+priv fn disk_relative(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    if rel.is_empty() || rel.contains("\t") || rel.contains("\r") || rel.contains("\n") || rel.contains("\0") {
+        return false
+    }
+    let cursor = root.clone()
+    let parts = rel.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part == "" || part == "." || part == ".." { return false }
+        if i + 1 < parts.len() {
+            cursor = std.path.join(cursor, part)
+            let info = try { std.sys.Fs.lstat(cursor)? } catch { std.sys.IoError { .. } => return false }
+            if !(info.kind is .Dir) { return false }
+        }
+    }
+    true
+}
+
+// In a UTF-8 case-mapped string each scalar corresponds to exactly one original
+// scalar, but not necessarily the same number of bytes. Preserve the original preview.
+priv fn disk_scan(mut hits: Vec<str>, rel: str, ascii: bool, raw: str, folded: str, needle: str) {
+    let start: u64 = 0
+    let p: u64 = 0
+    let line: u64 = 1
+    let src: [u8] = raw
+    while p < folded.len() && hits.len() < 120 {
+        let found = std.text.find_fold_from(folded, needle, p) ?? folded.len()
+        if found >= folded.len() { break }
+        let at = if ascii { found } else { start }
+        if !ascii {
+            while p < found {
+                p += std.text.decode_char(folded, p).len
+                at += std.text.decode_char(raw, at).len
+            }
+        }
+        line += std.bytes.count_byte(src[start..at], 10u8)
+        let begin = if at - start > 30 { raw.floor_char_boundary(at - 30) } else { start }
+        if std.bytes.rfind_byte(src[begin..at], 10u8) is .Some(pos) {
+            begin += pos + 1
+        }
+        let stop = std.bytes.find_byte(src, at, raw.len(), 10u8)
+        let end = raw.floor_char_boundary(std.num.min(stop, at + 118))
+        let snippet = raw[begin..end].trim().replace("\t", " ")
+        hits.push("$rel\t$line\t$snippet")
+        start = stop + 1
+        line += 1
+        p = if ascii { start } else { std.bytes.find_byte(folded, found, folded.len(), 10u8) + 1 }
+    }
+}
+
+/// Literal search. Emit at most one result per matching line, in project order.
+pub fn project_matches(root: str, paths: Vec<str>, query: str) -> Vec<str> needs { std.sys.Fs } {
+    let hits = Vec.new<str>()
+    if root.is_empty() || query.is_empty() || query.contains("\n") || query.contains("\r") {
+        return hits
+    }
+    let remaining: u64 = 12 * 1024 * 1024
+    let ascii = std.text.is_ascii(query)
+    let needle = std.text.lower(query)
+    for i in 0..std.num.min(paths.len(), 1000u64) {
+        if remaining == 0 || hits.len() >= 120 { break }
+        let rel = paths[i]
+        if !disk_relative(root, rel) { continue }
+        let path = std.path.join(root, rel)
+        let info = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => continue }
+        if !(info.kind is .File) || info.len == 0 || info.len > remaining || info.len > DISK_LIMIT { continue }
+        remaining -= info.len
+        let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, info.len)? } catch { std.sys.IoError { .. } => continue }
+        let page = disk_decode(move bytes)
+        if !page.error.is_empty() { continue }
+        if ascii {
+            disk_scan(mut hits, rel, true, page.text, page.text, needle)
+        } else {
+            disk_scan(mut hits, rel, false, page.text, std.text.lower(page.text), needle)
+        }
+    }
+    hits
+}
+
+test "disk search is literal, case-insensitive, one result per line and confined to the project" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p/src")?
+        std.sys.write_text("p/src/demo", "uno\r\n\tDos.dos\tfinal\r\ntres\r\n🚅 ÁrBoL\r\nDOS.\r\n")?
+        std.sys.write_text("fuera", "Dos.")?
+        std.sys.Fs.symlink("../fuera", "p/enlace")?
+        std.sys.Fs.symlink("..", "p/padre")?
+        let files: Vec<str> = ["src/demo", "missing", "enlace", "padre/fuera", "../fuera", "/fuera"]
+        let found = project_matches("p", files, "dOS.")
+        assert found.len() == 2
+        assert found[0] == "src/demo\t2\tDos.dos final"
+        assert found[1] == "src/demo\t5\tDOS."
+        let second = project_matches("p", files, "árbol")
+        assert second.len() == 1
+        assert second[0] == "src/demo\t4\t🚅 ÁrBoL"
+        assert project_matches("p", files, "").is_empty()
+    }
+}
+
+test "disk search bounds the preview and the number of matching lines" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p")?
+        let tail = std.text.repeat("🤔", 95)
+        std.sys.write_text("p/file", std.text.repeat("$tail MATCH $tail\n", 126))?
+        let hits = project_matches("p", ["file"], "match")
+        assert hits.len() == 120
+        assert hits[119].starts_with("file\t120\t")
+        for hit in hits { assert hit.len() < 170 && hit.contains("MATCH") }
+    }
+}
