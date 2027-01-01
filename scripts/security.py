@@ -13,6 +13,7 @@ import threading
 import uuid
 
 import agent_supply
+import sbom
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILES = {"policy": ("policy",), "desktop": ("policy", "desktop"),
@@ -21,7 +22,8 @@ DESKTOP = "BloodCode.exe" if os.name == "nt" else "bloodcode"
 MACOS = "build/BloodCode.app/Contents/MacOS/BloodCode"
 POLICY_FILES = ("VERSION", "scripts/security.py", "scripts/agent_supply.py", "desktop/build.py",
                 "desktop/package.py", "desktop/toolchain.py", "scripts/macos.sh", "scripts/release.py",
-                ".github/workflows/ci.yml", ".github/workflows/release.yml")
+                "scripts/sbom.py", "scripts/components.json", "THIRD_PARTY_NOTICES.md", ".github/dependabot.yml",
+                ".github/workflows/ci.yml", ".github/workflows/release.yml", ".github/workflows/scorecard.yml")
 PROTOCOL = "2025-11-25"
 TOOL = "bloodcode_alert_summary"
 OMIT = "synthetic-field-must-not-travel"
@@ -151,6 +153,12 @@ def package_hash(root, package):
     runtime = {k: v for k, v in inventory.items() if k not in sources and k not in notices}
     if DESKTOP == "BloodCode.exe":
         require(hashlib.sha256(encode(runtime)).hexdigest() == agent_supply.TK_FILES)
+        # Compare the SBOM's declared DLL hashes with the tested binaries as
+        # well as checking the independent digest of the full Tcl/Tk tree.
+        items = sbom.inventory(root / "scripts/components.json")
+        dlls = {"BloodCode/" + name: digest for name, digest in runtime.items() if name.endswith(".dll")}
+        require(dlls == {item["files"]["windows"]: item["sha256"] for item in items.values()
+                         if item["files"].get("windows", "").endswith(".dll")})
     else:
         require(not runtime)
     return {"sha256": inventory[DESKTOP], "package_sha256": hashlib.sha256(encode(inventory)).hexdigest()}

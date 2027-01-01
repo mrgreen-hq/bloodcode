@@ -12,7 +12,8 @@ class SupplyTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         for name in ("desktop/build.py", "desktop/package.py", "desktop/toolchain.py", "scripts/macos.sh",
-                     "scripts/release.py", ".github/workflows/ci.yml", ".github/workflows/release.yml"):
+                     "scripts/release.py", ".github/dependabot.yml",
+                     *(f".github/workflows/{file}" for file in policy.WORKFLOWS)):
             target = self.root / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(policy.load(policy.ROOT, name), encoding="utf-8")
@@ -101,6 +102,38 @@ class SupplyTest(unittest.TestCase):
         (self.root / ".github/workflows/unknown.yaml").touch()
         with self.assertRaises(policy.SupplyError):
             policy.check(self.root)
+
+    def test_mandatory_check(self):
+        file = ".github/workflows/ci.yml"
+        self.reject(file, "    branches: [main]", "    branches: [main]\n    paths: ['src/**']")
+        self.reject(file, "    needs: changes", "    needs: []")
+        self.reject(file, "always()", "success()")
+        self.reject(file, "ubuntu-slim", "ubuntu-latest")
+        self.reject(file, "git diff --name-only --no-renames", "git diff --name-only")
+        self.reject(file, "exit 1 ;;", "exit 0 ;;")
+        self.reject(file, "steps.scope.outputs.build", "steps.other.outputs.build")
+
+    def test_provenance_and_scorecard(self):
+        for name, action in (("release", "actions/attest"), ("scorecard", "ossf/scorecard-action")):
+            file = f".github/workflows/{name}.yml"
+            self.reject(file, action + "@", action + "@main # ")
+            self.reject(file, action + "@", "actions/checkout@")
+            self.reject(file, "id-token: write", "contents: write")
+            self.reject(file, "id-token: write", "id-token: write\n      packages: read")
+            self.reject(file, "  push:", "  schedule:")
+        release = ".github/workflows/release.yml"
+        self.reject(release, "attestations: write", "attestations: read")
+        self.reject(release, "promotion/*", "promotion/*.zip")
+        self.reject(release, "bundle-path", "attestation-id")
+        self.reject(release, "release.py prepare", "release.py publish")
+        score = ".github/workflows/scorecard.yml"
+        self.reject(score, "publish_results: true", "publish_results: false")
+        self.reject(score, "branches: [main]", "branches: ['*']")
+        self.reject(score, "    steps:", "    steps:\n      - run: echo test")
+
+    def test_grouped_updates(self):
+        for option in ("weekly", "github-actions", "groups:", "patterns:"):
+            self.reject(".github/dependabot.yml", option, "changed")
 
     def test_missing_input(self):
         (self.root / "scripts/macos.sh").unlink()

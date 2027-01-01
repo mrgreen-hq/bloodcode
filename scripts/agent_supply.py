@@ -20,8 +20,10 @@ TK_MSI = "86f7c339a885a19306877281c058c8d49df713624b7ed686f66993e0d16ce5b1"
 # 925 runtime files selected from the verified Windows Tcl/Tk installation.
 TK_FILES = "eef462a6886daccf6f3095ab33fd56d2843b4dcf4507a684702c623288a26440"
 BLOOD = "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1"
-WORKFLOWS = {"ci.yml", "release.yml"}
+WORKFLOWS = {"ci.yml", "release.yml", "scorecard.yml"}
 ACTIONS = {
+    "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6",  # v4.2.2
+    "ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5",  # v2.6.0
     "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
     "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
 }
@@ -151,50 +153,100 @@ def macos(text):
     require("python3 -B scripts/security.py --profile macos" in commands, "Missing macOS MCP check")
 
 
+def ci_jobs(lines):
+    for name in ("desktop", "windows", "macos"):
+        start = lines.index(f"  {name}:")
+        require(lines[start + 1:start + 3] == ["    needs: changes", "    if: needs.changes.outputs.build == 'true'"],
+                "Unexpected platform guard")
+    changes = lines[lines.index("  changes:"):lines.index("  desktop:")]
+    gate = lines[lines.index("  verify:"):]
+    require(changes[1:3] == ["    if: github.event.pull_request.draft == false", "    runs-on: ubuntu-slim"]
+            and "      build: ${{ steps.scope.outputs.build }}" in changes
+            and '          git diff --name-only --no-renames -z "$BASE" "$GITHUB_SHA" > "$RUNNER_TEMP/paths"' in changes
+            and "          python3 -B scripts/check.py" in changes, "Expected PR scope detection")
+    require(gate[1:4] == ["    needs: [changes, desktop, windows, macos]",
+                           "    if: always() && github.event.pull_request.draft == false",
+                           "    runs-on: ubuntu-slim"]
+            and "            success/true/success/success/success|success/false/skipped/skipped/skipped) exit 0 ;;" in gate
+            and gate[-2:] == ['            *) echo "Incomplete CI" >&2; exit 1 ;;', '          esac'],
+            "Expected final CI verdict")
+    require(not any("uses:" in line for line in changes + gate), "Unexpected action in lightweight job")
+    harness = "-B scripts/security.py --profile desktop --package"
+    for current, following, command in (
+            ("desktop", "windows", f'xvfb-run -a python3 {harness} "$RUNNER_TEMP/BloodCode"'),
+            ("windows", "macos", rf'python {harness} "$dir\BloodCode"')):
+        job = lines[lines.index(f"  {current}:"):lines.index(f"  {following}:")]
+        test = "          " + command
+        upload = next((i for i, line in enumerate(job) if "uses: actions/upload-artifact@" in line), -1)
+        require(test in job and job.index(test) < upload, "Expected extracted package tests before upload")
+
+
 def workflow(name, text):
-    # The two workflows use block-style YAML. Keep policy-sensitive fields
-    # explicit and reject alternate layouts for review instead of parsing YAML.
+    # These workflows use block-style YAML. Reject alternate layouts for review.
     lines = [line.rstrip() for line in text.splitlines()
              if line.strip() and not line.lstrip().startswith("#")]
-    ci = name == "ci.yml"
-    events = [line for line in lines if re.match(r"^(on:|  \S)", line)]
-    expected = (["on:", "  pull_request:", "  contents: read", "  group: ci-${{ github.event.pull_request.number }}",
-                 "  cancel-in-progress: true", "  desktop:", "  windows:", "  macos:"] if ci else
-                ["on:", "  push:", "  group: prerelease-${{ github.ref }}", "  cancel-in-progress: false", "  publish:"])
-    require(events == expected and not any("pull_request_target" in line for line in lines),
-            "Unexpected workflow triggers or jobs")
+    headers = [line for line in lines if re.match(r"^(on:|  \S)", line)]
     permissions = [line for line in lines if re.search(r"""\bpermissions['"]?\s*:|:\s*['"]?write\b""", line)]
-    require(permissions == (["permissions:"] if ci else
-                            ["permissions: {}", "    permissions:", "      contents: write"]),
-            "Unexpected workflow permissions")
-    handlers = lines[lines.index("on:") + 2:]
-    filters = handlers[:next((i for i, line in enumerate(handlers) if not line.startswith(" ")), len(handlers))]
-    if ci:
-        require(lines.count("    if: github.event.pull_request.draft == false") == 3
-                and "    branches: [main]" in filters
-                and "    types: [opened, synchronize, reopened, ready_for_review]" in filters,
-                "Expected main PR scope and draft guards")
-        require(not any("continue-on-error:" in line for line in lines), "CI tests must block promotion on failure")
-        harness = "-B scripts/security.py --profile desktop --package"
-        for current, following, command in (
-                ("desktop", "windows", f'xvfb-run -a python3 {harness} "$RUNNER_TEMP/BloodCode"'),
-                ("windows", "macos", rf'python {harness} "$dir\BloodCode"')):
-            job = lines[lines.index(f"  {current}:"):lines.index(f"  {following}:")]
-            test = "          " + command
-            upload = next((i for i, line in enumerate(job) if "uses: actions/upload-artifact@" in line), -1)
-            require(test in job and job.index(test) < upload, "Expected extracted package tests before upload")
+    job_permissions = [line.strip() for line in lines if re.match(r"^      [a-z-]+: (read|write|none)$", line)]
+    require(not any("pull_request_target" in line or "continue-on-error:" in line for line in lines),
+            "Unexpected trigger or error handling")
+    start = lines.index("on:") + 2
+    filters = lines[start:next(i for i in range(start, len(lines)) if not lines[i].startswith(" "))]
+    if name == "ci.yml":
+        require(headers == ["on:", "  pull_request:", "  contents: read",
+                            "  group: ci-${{ github.event.pull_request.number }}", "  cancel-in-progress: true",
+                            "  changes:", "  desktop:", "  windows:", "  macos:", "  verify:"]
+                and filters == ["    types: [opened, synchronize, reopened, ready_for_review]", "    branches: [main]"]
+                and not job_permissions
+                and permissions == ["permissions:", "    permissions: {}", "    permissions: {}"],
+                "Unexpected CI triggers, jobs or permissions")
+        ci_jobs(lines)
+        expected = ["actions/checkout", "actions/upload-artifact"] * 3
+    elif name == "release.yml":
+        require(headers == ["on:", "  push:", "  group: prerelease-${{ github.ref }}",
+                            "  cancel-in-progress: false", "  publish:"]
+                and filters == ["    tags: ['v*.*.*']"]
+                and job_permissions == ["contents: write", "actions: read", "pull-requests: read",
+                                        "id-token: write", "attestations: write"]
+                and "    if: github.repository == 'mrgreen-hq/bloodcode' && github.ref_type == 'tag' && !github.event.deleted"
+                in lines and permissions == ["permissions: {}", "    permissions:", "      contents: write",
+                                             "      id-token: write", "      attestations: write"],
+                "Unexpected release triggers, jobs or permissions")
+        require([line for line in lines if "run:" in line or "subject-" in line or "BUNDLE:" in line] == [
+            "        run: python3 -B scripts/release.py prepare",
+            "          subject-path: ${{ runner.temp }}/promotion/*",
+            "          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}",
+            "        run: python3 -B scripts/release.py publish",
+        ], "Expected attestation before publication")
+        expected = ["actions/checkout", "actions/attest"]
     else:
-        require(filters == ["    tags: ['v*.*.*']"] and
-                "    if: github.repository == 'mrgreen-hq/bloodcode' && github.ref_type == 'tag' && !github.event.deleted"
-                in lines, "Expected release tags only")
+        require(headers == ["on:", "  push:", "  group: scorecard-${{ github.ref }}",
+                            "  cancel-in-progress: true", "  analysis:"]
+                and filters == ["    branches: [main]"]
+                and job_permissions == ["contents: read", "id-token: write"]
+                and permissions == ["permissions: {}", "    permissions:", "      id-token: write"]
+                and "    if: github.repository == 'mrgreen-hq/bloodcode'" in lines
+                and "          publish_results: true" in lines
+                and "          fail_on_publish_error: true" in lines
+                and not any("run:" in line or "env:" in line for line in lines),
+                "Unexpected Scorecard configuration")
+        expected = ["actions/checkout", "ossf/scorecard-action"]
     uses = [i for i, line in enumerate(lines) if re.search(r"""\buses['"]?\s*:""", line)]
-    require(len(uses) == (6 if ci else 1), "Unexpected number of workflow actions")
-    for i in uses:
-        action = re.fullmatch(r"      (?:- |  )uses: (actions/[a-z-]+@[0-9a-f]{40})", lines[i])
-        require(action and action[1] in ACTIONS, "Expected an approved GitHub Action pinned to a full SHA")
-        if "actions/checkout@" in lines[i]:
-            options = lines[i + 1:i + 4]
-            require("          persist-credentials: false" in options, "Checkout must discard credentials")
+    require(len(uses) == len(expected), "Unexpected number of workflow actions")
+    for i, origin in zip(uses, expected):
+        action = re.fullmatch(r"      (?:- |  )uses: ([a-z-]+/[a-z-]+@[0-9a-f]{40})", lines[i])
+        require(action and action[1] in ACTIONS and action[1].split("@")[0] == origin,
+                "Expected an approved GitHub Action pinned to a full SHA")
+        if origin == "actions/checkout":
+            require("          persist-credentials: false" in lines[i + 1:i + 4], "Checkout must discard credentials")
+
+
+def dependabot(text):
+    require(text.splitlines() == [
+        "version: 2", "updates:", '  - package-ecosystem: "github-actions"', '    directory: "/"',
+        "    schedule:", '      interval: "weekly"', "    groups:", "      github-actions:",
+        "        patterns:", '          - "*"',
+    ], "Expected weekly grouped Actions updates")
 
 
 def check(root=ROOT):
@@ -203,6 +255,7 @@ def check(root=ROOT):
         toolchain(root)
         desktop(root)
         macos(load(root, "scripts/macos.sh"))
+        dependabot(load(root, ".github/dependabot.yml"))
         directory = root / ".github/workflows"
         require(directory.resolve() == directory and
                 {path.name for path in directory.iterdir() if path.suffix.lower() in {".yml", ".yaml"}} == WORKFLOWS,
@@ -211,7 +264,7 @@ def check(root=ROOT):
             workflow(name, load(root, ".github/workflows/" + name))
     except SupplyError:
         raise
-    except (OSError, SyntaxError, ValueError, RuntimeError):
+    except (OSError, SyntaxError, ValueError, RuntimeError, StopIteration):
         raise SupplyError("Unreadable or invalid supply-chain input") from None
 
 
@@ -220,4 +273,4 @@ if __name__ == "__main__":
         check()
     except SupplyError as error:
         sys.exit(f"BloodCode supply checks failed: {error}")
-    print("BloodCode supply checks OK: Blood, Tcl/Tk, native packages, PR and release workflows")
+    print("BloodCode supply checks OK: Blood, Tcl/Tk, native packages, Dependabot, PR, release and Scorecard workflows")

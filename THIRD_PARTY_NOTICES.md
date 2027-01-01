@@ -1,14 +1,19 @@
 # Componentes de terceros
 
+<!-- Generado desde scripts/components.json con python3 -B scripts/sbom.py --write-notices -->
+
 La [licencia de BloodCode](LICENSE) se aplica al trabajo propio. Cada dependencia conserva sus términos originales.
 
-| Componente | Versión | Distribución |
-| --- | --- | --- |
-| [Blood](https://blood-lang.org/) | 0.0.28 | macOS, Linux y Windows. Licencia MIT, copyright 2026 Anomaly. Cada paquete incluye `licenses/blood/LICENSE`, `THIRD-PARTY-NOTICES.md` y `UNICODE-LICENSE.txt` en esa misma carpeta. |
-| [Tcl](https://github.com/tcltk/tcl/blob/core-8-6-15/license.terms) y [Tk](https://github.com/tcltk/tk/blob/core-8-6-15/license.terms) | 8.6.15 | Windows incluye `tcl86t.dll`, `tk86t.dll`, las bibliotecas de scripts y los recursos de idioma. Linux usa Tcl/Tk 8.6 del sistema. |
-| [zlib](https://github.com/madler/zlib/blob/v1.3.1/LICENSE) | 1.3.1 | Windows incluye `zlib1.dll` para Tcl/Tk. |
+| Componente | Versión | Licencia | Archivo por plataforma |
+| --- | --- | --- | --- |
+| [Blood](https://github.com/anomalyco/blood/blob/v0.0.28/LICENSE) | 0.0.28 | MIT | Linux (`BloodCode/bloodcode`), macOS (`BloodCode.app/Contents/MacOS/BloodCode`), Windows (`BloodCode/BloodCode.exe`) |
+| [Tcl](https://github.com/tcltk/tcl/blob/core-8-6-15/license.terms) | 8.6.15 | TCL | Windows (`BloodCode/tcl86t.dll`) |
+| [Tk](https://github.com/tcltk/tk/blob/core-8-6-15/license.terms) | 8.6.15 | TCL | Windows (`BloodCode/tk86t.dll`) |
+| [zlib](https://github.com/madler/zlib/blob/v1.3.1/zlib.h) | 1.3.1 | Zlib | Windows (`BloodCode/zlib1.dll`) |
 
-Los archivos de Tcl, Tk y zlib para Windows proceden de `tcltk.msi` de la distribución oficial de Python para Windows. Las herramientas opcionales y los servicios externos tienen sus propios términos.
+Cada paquete incluye los avisos de Blood (copyright 2026 Anomaly) en `licenses/blood/` con los archivos `LICENSE`, `THIRD-PARTY-NOTICES.md` y `UNICODE-LICENSE.txt`.
+
+Windows incluye las bibliotecas de scripts, los recursos de idioma y las DLL de `tcltk.msi` de la distribución oficial de Python para Windows. Linux usa Tcl/Tk 8.6 del sistema. Las herramientas opcionales y los servicios externos tienen sus propios términos.
 
 ## Tcl 8.6.15
 
