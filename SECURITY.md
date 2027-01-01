@@ -2,6 +2,8 @@
 
 **Comunica las posibles vulnerabilidades en privado a [hello@mrgreen.sh](mailto:hello@mrgreen.sh)** con el asunto **Seguridad de BloodCode**. Evita abrir un issue o una solicitud de cambios pública que revele el problema antes de acordar su divulgación.
 
+Cuando esté habilitado, el canal preferente será **Report a vulnerability** en [Security → Advisories](https://github.com/mrgreen-hq/bloodcode/security/advisories). Si no aparece o no puedes usarlo, utiliza el correo indicado arriba.
+
 ## Qué incluir en el primer mensaje
 
 - Versión de BloodCode o commit, procedencia del paquete, sistema operativo y arquitectura.
@@ -14,6 +16,8 @@ Limita el mensaje a la información necesaria para evaluar el riesgo. **Omite cl
 ## Alcance y versiones
 
 Si ya comprobaste el fallo en el [paquete más reciente de tu plataforma](https://github.com/mrgreen-hq/bloodcode/releases), indícalo en el informe. Aceptamos hallazgos en macOS 15 o posterior en Apple Silicon y en las ediciones preliminares de Windows x64 y Linux x64, también en versiones anteriores y compilaciones locales.
+
+Solo la última versión preliminar publicada para cada plataforma recibe correcciones de seguridad. El soporte de la anterior termina al publicarse la siguiente para esa plataforma. Los informes sobre ediciones anteriores ayudan a comprobar si la vigente está afectada. Consulta el [alcance del soporte](docs/distribution.md#soporte).
 
 Esta política cubre el editor, sus adaptadores de agentes, el proceso de compilación y los paquetes distribuidos por el proyecto. Si el origen parece estar en una herramienta externa, indica también su versión. No necesitas ejecutar una inferencia real ni acceder a servicios o archivos ajenos para enviar un informe.
 
@@ -33,7 +37,11 @@ Los patrones pueden omitir secretos, información personal y contenido codificad
 
 ## Después del informe
 
-El equipo revisará el impacto y podrá pedirte detalles para reproducir el problema. Coordina por el mismo canal la publicación de detalles técnicos y cómo deseas recibir reconocimiento, si corresponde. Cuando haya una corrección publicada, consulta las [notas de la versión](https://github.com/mrgreen-hq/bloodcode/releases) para identificar el paquete actualizado.
+Contamos los plazos desde la recepción del informe. Los objetivos de respuesta son un acuse en 3 días hábiles y una evaluación inicial en 10 días hábiles. Esta primera valoración indica el impacto conocido, la información que falta y el siguiente paso. Para vulnerabilidades confirmadas, coordinamos la divulgación en un máximo de 90 días naturales desde el informe. Ese plazo se refiere a la comunicación del riesgo y no garantiza una corrección.
+
+Publicamos los avisos mediante [GitHub Security Advisories](https://github.com/mrgreen-hq/bloodcode/security/advisories). Cada aviso identifica las versiones afectadas, las condiciones y el impacto, la versión corregida si existe y cómo reducir el riesgo mientras tanto.
+
+Coordina por el mismo canal la publicación de detalles técnicos y cómo deseas recibir reconocimiento, si corresponde. Cuando haya una corrección publicada, consulta las [notas de la versión](https://github.com/mrgreen-hq/bloodcode/releases) para identificar el paquete actualizado.
 
 Para fallos de funcionamiento sin impacto de seguridad, utiliza el [formulario de errores](https://github.com/mrgreen-hq/bloodcode/issues/new?template=bug.yml).
 

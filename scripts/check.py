@@ -9,6 +9,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def check():
+    if __package__:
+        from .layers import check_layers
+    else:
+        from layers import check_layers
+
+    check_layers(ROOT)
     version = (ROOT / "VERSION").read_text(encoding="ascii").strip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
         raise ValueError("Expected a numeric release version")
