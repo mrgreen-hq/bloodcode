@@ -1,40 +1,94 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="title desc">
-  <title id="title">BloodCode · MrGreen</title>
-  <desc id="desc">Editor de código para macOS, Windows y Linux. Una gota coral con dos signos angulares y tres ramas de un grafo.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1440" height="408" viewBox="0 0 1440 408" role="img" aria-labelledby="heading detail">
+  <title id="heading">BloodCode by MrGreen</title>
+  <desc id="detail">A coral code droplet above three layers of an editor, connected to a terminal, an agent and a shield.</desc>
   <defs>
-    <linearGradient id="bg" x2="1" y2=".35">
-      <stop stop-color="#231927"/><stop offset=".48" stop-color="#12141f"/><stop offset="1" stop-color="#112329"/>
+    <linearGradient id="ink" x2="1" y2=".25">
+      <stop stop-color="#101219"/><stop offset=".52" stop-color="#161621"/><stop offset="1" stop-color="#101b22"/>
     </linearGradient>
-    <linearGradient id="drop" x1=".22" y1="0" x2=".7" y2="1">
-      <stop stop-color="#ff905f"/><stop offset=".56" stop-color="#ff395f"/><stop offset="1" stop-color="#ce0b46"/>
+    <linearGradient id="coral" x1=".16" y1=".04" x2=".82" y2=".95">
+      <stop stop-color="#ffac7a"/><stop offset=".46" stop-color="#ff5268"/><stop offset="1" stop-color="#d90b45"/>
     </linearGradient>
-    <linearGradient id="line">
-      <stop stop-color="#ff4967" stop-opacity="0"/><stop offset=".32" stop-color="#ff4967"/><stop offset="1" stop-color="#ff936e"/>
+    <linearGradient id="glass" x1="0" y1="0" x2=".9" y2=".65">
+      <stop stop-color="#292736"/><stop offset=".5" stop-color="#262333"/><stop offset="1" stop-color="#151822"/>
     </linearGradient>
-    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="4" cy="4" r="1.35" fill="#bafaea" opacity=".18"/>
+    <linearGradient id="edge">
+      <stop stop-color="#803954"/><stop offset=".55" stop-color="#ff8290"/><stop offset="1" stop-color="#754259"/>
+    </linearGradient>
+    <linearGradient id="side">
+      <stop stop-color="#522539"/><stop offset=".49" stop-color="#a53153"/><stop offset=".51" stop-color="#6d193c"/><stop offset="1" stop-color="#2c192c"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#ef305e" stop-opacity=".33"/><stop offset="1" stop-color="#ef305e" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="green">
+      <stop stop-color="#31dcb2" stop-opacity=".16"/><stop offset="1" stop-color="#31dcb2" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="80" height="44" patternUnits="userSpaceOnUse">
+      <path d="M0 22 40 0l40 22-40 22Z" fill="none" stroke="#bcbbdf" stroke-opacity=".13"/>
+      <circle cx="40" cy="0" r="1.7" fill="#d6d8ed" opacity=".42"/>
     </pattern>
+    <linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".38" stop-color="white" stop-opacity=".8"/></linearGradient>
+    <mask id="right"><rect x="620" width="820" height="408" fill="url(#fade)"/></mask>
+    <path id="plate" d="M-176 0q0-10 16-19L-31-89q31-17 62 0l129 70q32 19 0 38L31 89q-31 17-62 0l-129-70q-16-9-16-19Z"/>
+    <path id="drop" d="M0-98C-6-98-11-88-22-75C-49-43-84-10-84 28A84 84 0 0 0 84 28C84-10 49-43 22-75C11-88 6-98 0-98Z"/>
+    <clipPath id="frame"><rect width="1440" height="408" rx="26"/></clipPath>
   </defs>
-  <rect width="1280" height="320" rx="24" fill="url(#bg)"/>
-  <path d="M760 0h496q24 0 24 24v272q0 24-24 24H760Z" fill="url(#dots)"/>
-  <g fill="none" stroke-width="3">
-    <path d="M800 160h126q24 0 42-18l42-42q18-18 42-18h228" stroke="#7edac2"/>
-    <path d="M800 160h480" stroke="url(#line)"/>
-    <path d="M922 160q26 0 44 18l42 42q18 18 42 18h230" stroke="#9081d7"/>
-    <g fill="#141b24" stroke-width="5">
-      <g stroke="#7edac2"><circle cx="1052" cy="82" r="10"/><circle cx="1196" cy="82" r="10"/></g>
-      <g stroke="#ff6c79"><circle cx="920" cy="160" r="12"/><circle cx="1124" cy="160" r="10"/></g>
-      <circle stroke="#ac9deb" cx="1076" cy="238" r="10"/>
+  <g clip-path="url(#frame)">
+    <rect width="1440" height="408" fill="url(#ink)"/>
+    <ellipse cx="1380" cy="60" rx="430" ry="370" fill="url(#green)"/>
+    <ellipse cx="1060" cy="216" rx="445" ry="335" fill="url(#light)"/>
+    <rect width="1440" height="408" fill="url(#grid)" mask="url(#right)"/>
+    <g fill="none" stroke-width="2.5" stroke-linejoin="round">
+      <path stroke="#ff7187" d="m800 132 120 66m-40-22 120-66"/>
+      <path stroke="#68ddbc" d="m1080 198 240-132 120 66"/>
+      <path stroke="#9c91f2" d="m1200 264 160 88h110"/>
+      <path stroke="#68ddbc" d="m1000 286-160 88-80-44" opacity=".7"/>
+      <path stroke="#9588ce" d="m1320 242 120-66m-560-88 80 44" stroke-dasharray="6 7"/>
+      <path stroke="#ff7187" d="m900 252-120 66" stroke-dasharray="5 7"/>
     </g>
-  </g>
-  <g transform="translate(16 310) scale(.29 -.29)">
-    <path d="M497 810C505 821 519 821 527 810C601 713 768 571 768 438C768 302 659 198 512 198C365 198 256 302 256 438C256 571 423 713 497 810Z" fill="url(#drop)"/>
-    <path d="M497 810C423 713 256 571 256 438C256 302 365 198 512 198Q542 198 565 202C339 302 419 584 516 816Z" fill="#fff" opacity=".12"/>
-    <path d="M456 529 361 445 456 361M568 529 663 445 568 361" stroke="#fff" fill="none" stroke-width="50" stroke-linecap="round" stroke-linejoin="round"/>
-  </g>
-  <g font-family="Inter, 'Helvetica Neue', Arial, sans-serif">
-    <text x="293" y="91" fill="#7edac2" font-weight="700" letter-spacing="5" font-size="21">MRGREEN   /   EDITOR</text>
-    <text x="284" y="192" fill="#f8f9ff" font-weight="700" font-size="109" letter-spacing="-5">BloodCode</text>
-    <text x="293" y="248" fill="#c3c9db" font-size="28" letter-spacing="1">macOS   ·   Windows   ·   Linux</text>
+    <g fill="#1c202b" stroke-width="3">
+      <circle cx="880" cy="176" r="6" stroke="#ff7187"/>
+      <circle cx="1240" cy="110" r="6" stroke="#68ddbc"/>
+      <circle cx="1360" cy="352" r="6" stroke="#9c91f2"/>
+      <circle cx="840" cy="374" r="6" stroke="#68ddbc"/>
+    </g>
+    <g transform="translate(1070 194)" stroke-width="2.6">
+      <use xlink:href="#plate" y="79" fill="#0d121d" stroke="#459984"/>
+      <use xlink:href="#plate" y="66" fill="url(#glass)" stroke="#76e7c4"/>
+      <use xlink:href="#plate" y="44" fill="#191b26" stroke="#706590"/>
+      <use xlink:href="#plate" y="34" fill="url(#glass)" stroke="#c0acf8"/>
+      <use xlink:href="#plate" y="11" fill="url(#side)" stroke="#b03a59"/>
+      <use xlink:href="#plate" fill="url(#glass)" stroke="url(#edge)"/>
+      <use xlink:href="#plate" transform="scale(.86)" fill="none" stroke="#fa7791" stroke-opacity=".35" stroke-width="1.75"/>
+      <ellipse cy="16" rx="147" ry="71" fill="url(#light)"/>
+      <g transform="translate(0 -70) scale(.82)">
+        <use xlink:href="#drop" y="8" fill="#8d163c"/>
+        <use xlink:href="#drop" fill="url(#coral)"/>
+        <path d="M0-98C-6-98-11-88-22-75C-49-43-84-10-84 28Q-81 92-20 108C-79 67-26-36 0-98Z" fill="#fff" opacity=".18"/>
+        <path d="M-18 3-49 29l31 26M18 3l31 26-31 26" stroke="#fff" stroke-width="15" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+      </g>
+    </g>
+    <g stroke-width="2.5" fill="#1a1d28" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="758" y="90" width="84" height="84" rx="21" stroke="#814457"/>
+      <path d="m782 118 14 14-14 14m20 0h15" fill="none" stroke="#ff8192" stroke-width="5"/>
+      <rect x="1278" y="24" width="84" height="84" rx="21" stroke="#327565"/>
+      <path d="m1320 43 19 8v14q0 15-19 25-19-10-19-25V51Z" fill="#1c3836" stroke="#6cdbb1" stroke-width="4"/>
+      <path d="m1311 65 6 6 12-13" fill="none" stroke="#6cdbb1" stroke-width="4"/>
+      <rect x="1250" y="272" width="84" height="84" rx="21" stroke="#5e5688"/>
+      <path d="M1288 288q3 23 22 28-19 3-22 24-4-21-22-24 18-5 22-28" fill="#b9acff"/>
+      <path d="M1311 290v13m-6-6h12" stroke="#b9acff" stroke-width="4"/>
+    </g>
+    <g font-family="Arial, Helvetica, sans-serif">
+      <g transform="translate(76 65)">
+        <path d="m0 0 9 9-9 9m15 0h13" stroke="#6cdbb1" stroke-width="4.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+        <text x="46" y="19" fill="#79debd" font-family="Menlo, Consolas, monospace" font-size="24" font-weight="bold" letter-spacing="4">MRGREEN</text>
+      </g>
+      <text x="66" y="237" fill="#f8f8fc" font-size="132" font-weight="700" letter-spacing="-7" textLength="627" lengthAdjust="spacingAndGlyphs">Blood<tspan fill="#ff657d">Code</tspan></text>
+      <g font-size="30" fill="#c2c8d6" letter-spacing="1">
+        <text x="78" y="329">Windows</text><circle cx="241" cy="319" r="4" fill="#707888"/>
+        <text x="272" y="329">Linux</text><circle cx="377" cy="319" r="4" fill="#707888"/>
+        <text x="406" y="329">macOS</text>
+      </g>
+    </g>
   </g>
 </svg>
