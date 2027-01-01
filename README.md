@@ -1,13 +1,30 @@
-# BloodCode 0.4.0
+# BloodCode 0.5.0
 
 Editor de código para macOS 15 o posterior en Apple Silicon. La aplicación está escrita en Blood 0.0.28. Usa AppKit y Foundation mediante funciones tipadas del runtime de Objective-C. El ejecutable enlaza solo con bibliotecas del sistema. El editor funciona sin conexión y sin instalar clientes de IA.
+
+## MrGreen en dos pasos
+
+1. Abre una carpeta con **⇧⌘O**. En **Agentes → Claude Code**, despliega **Modelo** y elige `mrgreen/lite`, `mrgreen/code` o `mrgreen/reason`. También puedes escribir tu modelo habitual de Claude o dejar el campo vacío para usar su configuración normal.
+2. Escribe una tarea y pulsa **⌘↩**. Revisa el modelo, el destino y el ejecutable. Para Code y Reason introduce tu clave de MrGreen en el campo protegido de la confirmación. Lite funciona en modo de consulta sin clave personal.
+
+**Disponibilidad de Lite.** La consulta dentro del editor necesita que el servidor de chat tenga activa la ruta para BloodCode. Si todavía no está disponible, elige **Abrir chat web** en la confirmación de Claude Code para usar [Lite sin clave](https://chat.mrgreen.sh/). Esa opción abre el navegador sin copiar ni enviar la tarea.
+
+Para trabajar sin instalar Claude Code abre **Entorno → MrGreen** con **⇧⌘I**. Selecciona el modelo y pulsa **Usar conexión**. En este perfil la clave dura hasta que desconectes, sustituyas la conexión o cierres la ventana. El selector del modelo está en **Entorno** para evitar reutilizar una credencial al cambiar de destino.
+
+| Modelo | Claude Code | API directa | Clave de MrGreen |
+| --- | --- | --- | --- |
+| `mrgreen/lite` | Texto y selección | Texto y selección | Sin clave, sujeto a la cuota del chat |
+| `mrgreen/code`, `mrgreen/reason` | Análisis y edición con confirmación | Análisis y lectura opcional | Obligatoria |
+| `mrgreen/fast`, `mrgreen/pro`, `mrgreen/judge`, `mrgreen/capable`, `mrgreen/economy` | Usa la API directa | Análisis y lectura opcional | Obligatoria |
+
+La integración forma parte del adaptador de Claude Code en BloodCode. No modifica la configuración global de Claude. [Rutas, privacidad y pruebas](docs/mrgreen.md) · [Catálogo de MrGreen](https://docs.mrgreen.sh/#models)
 
 ## Primeros pasos
 
 1. Descomprime el ZIP para arm64 y abre **BloodCode.app**. Si prefieres, mueve la aplicación a Aplicaciones. La firma es local ad hoc, sin notarización de Apple. Si macOS no acepta la descarga, puedes compilar el proyecto incluido con las instrucciones de abajo.
 2. Pulsa **⇧⌘O** y elige una carpeta de confianza. Usa **⌘P** para buscar y abrir un archivo. El ejemplo de inicio es editable.
 3. Elige un cliente en **Agentes**. El estetoscopio ejecuta únicamente `--version` en la CLI elegida. «Detectado» indica que se encontró un ejecutable. «CLI verificada» indica que el comando de versión terminó correctamente. Ninguna de esas comprobaciones valida la cuenta.
-4. Deja el modelo vacío para respetar el predeterminado de la CLI o escribe el identificador que acepta ese cliente. El botón de ajustes guarda el modelo y permite cambiar o volver a detectar el ejecutable. Selecciona solo binarios de confianza. Configura la cuenta en el propio cliente antes de iniciar tareas.
+4. Deja el modelo vacío para respetar el predeterminado de la CLI o escribe el identificador que acepta ese cliente. El botón de ajustes guarda el modelo y permite cambiar o volver a detectar el ejecutable. Selecciona solo binarios de confianza. Para los modelos habituales, configura tu cuenta en el propio cliente antes de iniciar tareas.
 5. Pulsa **⌘L**. Escribe una tarea o usa *Explicar*, *Revisar* o *Pruebas*. Un ejemplo útil es «Encuentra el origen de una posible pérdida de datos al guardar y propone una prueba de regresión». Pulsa **⌘↩** y revisa el diálogo. Las sugerencias solo rellenan el texto.
 6. Para una segunda opinión, elige una tarea terminada y pulsa **⇧⌘J**. Selecciona otro cliente disponible. Revisa el borrador antes de enviarlo. La salida transferida se limita a 32 kB y se añade al final del texto previo.
 7. Para modificar archivos, guarda el trabajo pendiente, usa un repositorio con respaldo y activa **Permitir edición**. El cliente puede escribir directamente en disco. Pulsa **⇧⌘K** para ver los cambios durante la última edición del proyecto y selecciona un archivo. Si ya estaba abierto, su pestaña conserva el texto anterior hasta que recargues. Compara con **⇧⌘D** y recarga con **⇧⌘R**. La vista de cambios no revierte escrituras.
@@ -39,7 +56,7 @@ Abre **⌥⌘A**, escribe un objetivo y elige una de las dos plantillas. **Crear
 
 Cada fase se inicia desde su propio botón y pide confirmación. El ojo muestra las instrucciones y los resultados que se transferirán. La aplicación añade las instrucciones de permisos y la ruta del documento activo, si corresponde. Para trabajar en paralelo elige dos clientes distintos y ejecuta cada revisión. Un mismo cliente puede hacer ambas por turnos. La síntesis recibe las dos respuestas y cada revisor recibe solo el objetivo y sus propias instrucciones.
 
-Solo **Implementación** solicita permisos de escritura a una CLI. El agente por API admite análisis y síntesis. En los documentos compatibles del proyecto, **Enviar con lectura** autoriza también a consultar el archivo activo durante esa fase. **Enviar** mantiene la lectura desactivada. Se aplican los mismos límites de solicitudes que en el panel de API.
+Solo **Implementación** solicita permisos de escritura a una CLI. El agente por API admite análisis y síntesis. En los documentos compatibles del proyecto, **Enviar con lectura**, cuando esté disponible, autoriza también a consultar el archivo activo durante esa fase. **Enviar** mantiene la lectura desactivada. Se aplican los mismos límites de solicitudes que en el panel de API.
 
 Cada respuesta anterior se adjunta como texto citado y se limita a unos 16 kB. Tras una edición pueden incluirse hasta 24 nombres de archivos con cambios observados. Los parches no se adjuntan automáticamente. Una respuesta puede contener código o información sensible. Revisa el contexto antes de pasarlo a otro proveedor.
 
@@ -67,12 +84,13 @@ Abre **Detalles → Ver plugins** para consultar una muestra de nombres de plugi
 
 1. Abre **Entorno**. Elige **Automático por clave** o un perfil explícito. Pega la clave únicamente en **Clave API** e introduce el identificador del modelo. El reconocimiento por prefijo es orientativo. Si el prefijo es ambiguo, elige el proveedor. Comprueba el servidor y el modelo en el diálogo.
 2. Para **LM Studio** u **Ollama**, inicia el servidor local y elige el perfil. Revisa el puerto y pulsa **Buscar modelos locales**. Se consulta la ruta `/models` de la URL base en loopback sin enviar clave ni código. Si el servidor requiere autenticación introduce el modelo manualmente. Se puede configurar un modelo sin que el servidor esté conectado.
-3. Pulsa **Usar conexión** y confirma. El perfil queda disponible en la fila **API · local** de esta ventana. La conexión se puede sustituir o desconectar. La clave no se instala en las CLI. La detección del entorno y la elección del perfil no inician inferencias.
+3. Pulsa **Usar conexión** y confirma. El perfil queda disponible en la fila **API · local** de esta ventana. La conexión se puede sustituir o desconectar. La conexión API es independiente de las CLI. La detección del entorno y la elección del perfil no inician inferencias.
 4. Escribe una tarea y pulsa **⌘↩**. Revisa el destinatario antes de enviarla. Con **Adjuntar selección** compartes el fragmento seleccionado. Con **Leer archivo** autorizas al modelo a solicitar líneas o búsquedas literales sobre una copia del archivo activo, incluidos cambios sin guardar. Se permiten hasta tres lecturas de 80 líneas y 8 KiB cada una, en un máximo de cuatro solicitudes al proveedor por tarea. El proveedor debe seguir el protocolo de texto JSON que BloodCode incluye en el mensaje.
 5. La ruta directa de API está limitada a lectura. Para aplicar cambios puedes pasar la respuesta con **⇧⌘J** a una CLI de tu elección, revisar el borrador y activar la edición de forma explícita. El agente de API no puede iniciar programas ni usar MCP.
 
 | Perfil | Adaptador | URL base inicial |
 | --- | --- | --- |
+| MrGreen | Chat Completions o Messages para Lite | Fijada por el [modelo](docs/mrgreen.md) |
 | OpenAI | Chat Completions | https://api.openai.com/v1 |
 | Anthropic | Messages | https://api.anthropic.com/v1 |
 | OpenRouter | Chat Completions | https://openrouter.ai/api/v1 |
@@ -81,9 +99,9 @@ Abre **Detalles → Ver plugins** para consultar una muestra de nombres de plugi
 | LM Studio | Compatible con OpenAI | http://127.0.0.1:1234/v1 |
 | Compatible con OpenAI o Anthropic | Según el perfil | URL base indicada por el usuario |
 
-Indica la base sin el sufijo `/chat/completions` o `/messages`. Las direcciones remotas requieren HTTPS y clave. HTTP solo está disponible en loopback. Las respuestas se procesan como texto JSON completo de hasta 125 000 bytes. El servidor debe admitir el formato elegido. La consulta tiene un tiempo límite de 180 segundos. El modelo podría estar alojado fuera de tu Mac aunque la URL corresponda a un intermediario local.
+Indica la base sin el sufijo `/chat/completions` o `/messages`. Las direcciones remotas requieren HTTPS. La única excepción al requisito de clave es la ruta de Lite del perfil MrGreen. HTTP solo está disponible en loopback. Las respuestas se procesan como texto JSON completo de hasta 125 000 bytes. El servidor debe admitir el formato elegido. La consulta tiene un tiempo límite de 180 segundos. El modelo podría estar alojado fuera de tu Mac aunque la URL corresponda a un intermediario local.
 
-**Credenciales.** Cada conexión pertenece a su ventana y se olvida al desconectar o cerrar el proyecto. La aplicación no guarda la clave en preferencias, llavero ni archivos del proyecto. Para enviar solicitudes usa `/usr/bin/curl` con configuración privada por entrada estándar, sin leer curlrc y sin redirecciones. La entrada temporal se abre con permisos 0600 y se desvincula del directorio antes de escribir. El secreto no se pasa en los argumentos ni en el entorno del proceso. Se conserva en memoria durante la sesión, sin garantía de borrado físico. Las CLI externas siguen usando las credenciales y permisos de su propio entorno.
+**Credenciales.** Cada conexión pertenece a su ventana y se olvida al desconectar o cerrar el proyecto. La aplicación no guarda la clave en preferencias, llavero ni archivos del proyecto. Para enviar solicitudes usa `/usr/bin/curl` con configuración privada por entrada estándar, sin leer curlrc y sin redirecciones. La entrada temporal se abre con permisos 0600 y se desvincula del directorio antes de escribir. El secreto no se pasa en los argumentos ni en el entorno del proceso. Se conserva en memoria durante la sesión, sin garantía de borrado físico. En Claude Code con MrGreen, la credencial se solicita por separado para cada tarea de pago y viaja en el entorno del proceso. Las demás CLI siguen usando sus propias credenciales y permisos.
 
 ## Agentes y permisos de las CLI
 
@@ -91,7 +109,8 @@ Se admite una tarea por cliente en cada ventana. Las revisiones pueden coincidir
 
 | Cliente | Revisión solicitada | Edición solicitada | MCP de BloodCode |
 | --- | --- | --- | --- |
-| Claude Code | plan con herramientas de lectura | acceptEdits con herramientas de edición | JSON de sesión con configuración MCP estricta |
+| Claude Code con MrGreen | Lite solo texto, Code y Reason con lectura | Code y Reason con acceptEdits | Desactivado en esta integración |
+| Claude Code habitual | plan con herramientas de lectura | acceptEdits con herramientas de edición | JSON de sesión con configuración MCP estricta |
 | OpenCode | agente plan y reglas de permisos | agente build | JSON temporal mediante OPENCODE_CONFIG |
 | Antigravity | plan mediante agy | accept-edits mediante agy | Usa la configuración propia de agy |
 | Codex | read-only | workspace-write | Parámetros TOML por invocación |
@@ -147,6 +166,8 @@ Requiere macOS sobre Apple Silicon, herramientas de línea de comandos de Xcode 
 
 ```sh
 blood version
+blood check
+blood lint
 blood test --release --engine native --guard
 ./build.sh
 open build/BloodCode.app
@@ -154,4 +175,4 @@ open build/BloodCode.app
 
 También puedes indicar el ejecutable con `BLOOD=/ruta/al/compilador/blood ./build.sh`. Para abrir un proyecto como argumento, usa `build/BloodCode.app/Contents/MacOS/BloodCode /ruta/al/proyecto`. Para regenerar el icono opcionalmente, ejecuta `(cd icon && blood run icon.main && cp BloodCode.icns ../resources/)` antes de compilar.
 
-La suite incluye 100 pruebas nativas. Las pruebas de integración usan procesos locales y archivos temporales. En una copia aislada de la aplicación se probó la navegación entre archivos y proyectos, el salto desde una relación a su línea de código, el borrador de impacto y una doble revisión completa con respuestas simuladas de un proceso local. No se usaron claves reales ni se verificaron inferencias en vivo, autenticación, MCP remoto o ejecución de agy.
+La suite incluye 108 pruebas nativas. Las pruebas de integración usan procesos locales y archivos temporales. En una copia aislada de la aplicación se probó la navegación entre archivos y proyectos, el salto desde una relación a su línea de código, el borrador de impacto y una doble revisión completa con respuestas simuladas de un proceso local. No se usaron claves reales ni se verificaron inferencias en vivo, autenticación, MCP remoto o ejecución de agy.

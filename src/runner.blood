@@ -10,6 +10,7 @@ pub struct Job {
     pid: u64 = 0,
     truncated: bool = false,
     priv task: u64 = 0,
+    priv green: bool = false,
     priv capture: i32 = -1,
     priv observed: u64 = 0,
 }
@@ -57,7 +58,7 @@ priv fn job_capture() -> i32 needs { Mac, std.sys.Fs } fails { std.sys.IoError }
 
 /// Pass argument strings individually. NSTask calls the executable directly,
 /// with stdin closed to interactive input and a per-child environment.
-pub fn launch(program: str, args: Vec<str>, cwd: str, extra_env: Vec<str>) -> Job needs { Mac, std.sys.Fs } {
+pub fn launch(program: str, args: Vec<str>, cwd: str, extra_env: Vec<str>, green: bool = false) -> Job needs { Mac, std.sys.Fs } {
     if program.is_empty() || job_invalid(program) || job_invalid(cwd) {
         return Job { error: "El ejecutable o la carpeta de trabajo no son válidos." }
     }
@@ -67,11 +68,20 @@ pub fn launch(program: str, args: Vec<str>, cwd: str, extra_env: Vec<str>) -> Jo
         set(argv, c"addObject:", ns(arg))
     }
     let process = get(cls(c"NSProcessInfo"), c"processInfo")
-    let env = auto(get(get(process, c"environment"), c"mutableCopy"))
-    let home = job_env_value(env, "HOME")
+    let parent = get(process, c"environment")
+    // A MrGreen task gets a fresh environment. A parent OAuth token, another
+    // provider, a proxy or custom headers must never override its destination.
+    let env = if green {get(cls(c"NSMutableDictionary"), c"dictionary")}
+              else {auto(get(parent, c"mutableCopy"))}
+    let home = job_env_value(parent, "HOME")
+    if green {
+        if !program.starts_with("/") || extra_env.is_empty() {return Job{error:"Revisa la configuración de MrGreen."}}
+        job_env_set(env, "HOME", home)
+        job_env_set(env, "LANG", "en_US.UTF-8")
+    }
     let original = job_env_value(env, "PATH")
     let path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-    if home.starts_with("/") { path.push(":$home/.local/bin:$home/.cargo/bin:$home/.bun/bin:$home/.npm-global/bin:$home/.opencode/bin:$home/.antigravity/bin") }
+    if !green && home.starts_with("/") { path.push(":$home/.local/bin:$home/.cargo/bin:$home/.bun/bin:$home/.npm-global/bin:$home/.opencode/bin:$home/.antigravity/bin") }
     if !original.is_empty() { path.push(":$original") }
     job_env_set(env, "PATH", path)
     if !cwd.is_empty() { job_env_set(env, "PWD", cwd) }
@@ -90,7 +100,7 @@ pub fn launch(program: str, args: Vec<str>, cwd: str, extra_env: Vec<str>) -> Jo
     if binary.is_empty() || one(get(cls(c"NSFileManager"), c"defaultManager"), c"isExecutableFileAtPath:", ns(binary)) == 0 {
         return Job { error: "No se encontró el ejecutable $program.", status: 127 }
     }
-    job_start(binary, program, cwd, argv, env, 0)
+    job_start(binary, program, cwd, argv, env, 0, green)
 }
 
 /// The caller builds a curl config, escaping each value before interpolation.
@@ -117,7 +127,7 @@ pub fn launch_http(config: str) -> Job needs { Mac, std.sys.Fs } {
     job_start("/usr/bin/curl", "curl", "/", argv, env, input)
 }
 
-priv fn job_start(binary: str, program: str, cwd: str, argv: u64, env: u64, input: u64) -> Job needs { Mac, std.sys.Fs } {
+priv fn job_start(binary: str, program: str, cwd: str, argv: u64, env: u64, input: u64, green: bool = false) -> Job needs { Mac, std.sys.Fs } {
     let raw = job_capture() ?? -1
     if raw < 0 { return Job { error: "No se pudo crear una captura temporal privada." } }
     let task = make(c"NSTask")
@@ -131,15 +141,15 @@ priv fn job_start(binary: str, program: str, cwd: str, argv: u64, env: u64, inpu
     let null_file = get(cls(c"NSFileHandle"), c"fileHandleWithNullDevice")
     set(task, c"setStandardInput:", if input == 0 { null_file } else { input })
     set(task, c"setStandardOutput:", writer)
-    // Curl's option diagnostics can echo private input. Return only its stdout
-    // and numeric status. Ordinary CLI jobs retain their combined output.
-    set(task, c"setStandardError:", if input == 0 { writer } else { null_file })
+    // Curl and authenticated CLI diagnostics may echo private input.
+    // Ordinary CLI jobs retain their combined output.
+    set(task, c"setStandardError:", if input == 0 && !green { writer } else { null_file })
     if writer == 0 || one(task, c"launchAndReturnError:", 0) == 0 {
         do_it(task, c"release")
         std.sys.Fs.close_quiet(std.os.from_raw(raw))
         return Job { error: "No se pudo iniciar $program. Revisa la carpeta de trabajo y los permisos.", status: 126 }
     }
-    Job { running: true, pid: get(task, c"processIdentifier"), task, capture: raw }
+    Job { running: true, pid: get(task, c"processIdentifier"), task, capture: raw, green }
 }
 
 priv fn job_tail(fd: std.os.Fd, mut j: Job) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -174,6 +184,9 @@ priv fn job_release(mut j: Job) needs { Mac, std.sys.Fs } {
 pub fn poll_job(mut j: Job) needs { Mac, std.sys.Fs } {
     if j.task == 0 { return }
     j.running = get(j.task, c"isRunning") != 0
+    // A partial read can split an echoed credential. Normalize the complete
+    // response before it can reach a log, a handoff or a later flow phase.
+    if j.green && j.running {return}
     if j.capture >= 0 {
         let fd = std.os.from_raw(j.capture)
         let outcome = try job_tail(fd, mut j)
@@ -183,6 +196,18 @@ pub fn poll_job(mut j: Job) needs { Mac, std.sys.Fs } {
     if !j.running {
         j.status = get(j.task, c"terminationStatus").to_i32().to_i64()
         if get(j.task, c"terminationReason") == 2 { j.status = 128 + j.status }
+        if j.green {
+            if j.truncated || j.status != 0 {
+                j.output = ""
+                if j.truncated {j.error = "La respuesta supera 128 KiB."; j.status = 1}
+                else if job_env_value(get(j.task,c"environment"),"ANTHROPIC_MODEL")==GREEN_LITE {
+                    j.error = "Lite no respondió. Comprueba la cuota o usa https://chat.mrgreen.sh/ si la ruta para el editor aún no está activa."
+                } else {j.error = "MrGreen no respondió. Comprueba la clave, el modelo y la versión de Claude Code."}
+            } else {
+                let auth = job_env_value(get(j.task,c"environment"),"ANTHROPIC_API_KEY")
+                j.output = redact_reply(j.output,auth)
+            }
+        }
         job_release(mut j)
     }
 }
@@ -320,5 +345,34 @@ test "runner keeps stderr and status separate from launch errors" {
         assert child.output.contains("this-item-does-not-exist-bloodcode-runner")
         close_job(mut child)
         do_it(pool, c"drain")
+    }
+}
+
+@target(os: "macos")
+test "MrGreen isolates Claude authentication and redacts a child echo before handoff" {
+    provide {Mac,std.sys.Host} {
+        let pool=make(c"NSAutoreleasePool")
+        defer do_it(pool,c"drain")
+        let key = "fixture-only-secret"
+        let env = green_env("mrgreen/reason",key,false)
+        let j = launch("/usr/bin/printenv",["ANTHROPIC_API_KEY"],"/tmp",env,true)
+        defer close_job(mut j)
+        assert j.running
+        let child = get(j.task,c"environment")
+        for field in ["ANTHROPIC_AUTH_TOKEN","ANTHROPIC_CUSTOM_HEADERS","CLAUDE_CODE_OAUTH_TOKEN",
+                      "CLAUDE_CODE_USE_BEDROCK","CLAUDE_CODE_USE_VERTEX","HTTPS_PROXY","NODE_OPTIONS"] {
+            assert job_env_value(child,field)==""
+        }
+        assert job_env_value(child,"ANTHROPIC_API_KEY")==key
+        assert job_env_value(child,"ANTHROPIC_BASE_URL")=="https://api.mrgreen.sh"
+        assert !string_of(get(get(j.task,c"arguments"),c"description")).contains(key)
+        settle_runner_job(mut j)
+        assert j.status==0 && j.output=="[clave omitida]\n" && j.task==0
+        assert !relay_text("Claude",j.output,"").contains(key)
+        let bad = launch("/usr/bin/false",[],"/tmp",green_env(GREEN_LITE,"",false),true)
+        defer close_job(mut bad)
+        assert bad.running
+        settle_runner_job(mut bad)
+        assert bad.status!=0 && bad.output.is_empty() && bad.error.contains("chat.mrgreen.sh")
     }
 }

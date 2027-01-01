@@ -5,6 +5,7 @@ namespace bloodcode
 // imported from an untrusted project or inferred for ambiguous keys.
 struct Connection {
     pane:u64=0, picker:u64=0, key_field:u64=0, url_field:u64=0, model_field:u64=0,
+    green_picker:u64=0, confirmed_model:str="",
     summary:u64=0, stack:u64=0, tools:u64=0, plugins:u64=0, status:u64=0,
     browse:u64=0, visible:bool=false, known:Discovery=Discovery{}, ready:bool=false,
     kind:u64=0, preset:u64=0, base:str="", key:str="", title:str="",
@@ -13,7 +14,7 @@ struct Connection {
 }
 fn presets() -> Vec<str> {
     ["Automático por clave","OpenAI","Anthropic","OpenRouter","Gemini","Ollama","LM Studio",
-     "Compatible con OpenAI","Compatible con Anthropic"]
+     "Compatible con OpenAI","Compatible con Anthropic","MrGreen"]
 }
 fn service_base(id:u64) -> str {
     match id {
@@ -104,6 +105,16 @@ fn connection_setup(mut h:Hub, u:Shell, y:f64) needs {Mac,std.sys.Fs} {
     set(m,c"setAccessibilityLabel:",ns("Identificador del modelo de IA"))
     set(m,c"setCompletes:",1)
     a.model_field = m
+    // Keep manual IDs and local discovery separate from the fixed catalog.
+    let green = view(c"NSPopUpButton",p,rect(11.0,y-422.0,317.0,31.0),8)
+    for model in green_models() {
+        let access = if model==GREEN_LITE {"sin clave"} else {"con clave"}
+        set(green,c"addItemWithTitle:",ns("$model  ·  $access"))
+    }
+    set(green,c"setAccessibilityLabel:",ns("Modelo de MrGreen"))
+    set(green,c"setHidden:",1)
+    target(green,u.inbox,83)
+    a.green_picker = green
     a.status = label(p,rect(17.0,y-449.0,306.0,19.0),"",0x8ED7B8,11.5,0.12,8)
     let _ = label(p,rect(17.0,y-471.0,306.0,19.0),"La clave se olvida al cerrar el proyecto.",FAINT,11.5,0.0,8)
     let _ = pill(p,u.inbox,80,rect(15.0,y-514.0,102.0,30.0),"Desconectar",0x302630,RED,8)
@@ -111,13 +122,45 @@ fn connection_setup(mut h:Hub, u:Shell, y:f64) needs {Mac,std.sys.Fs} {
     h.link = a
     detect(mut h,"",false)
 }
+priv fn green_choice(a:Connection) -> str needs {Mac} {
+    let list = green_models()
+    let i = get(a.green_picker,c"indexOfSelectedItem")
+    if i < list.len() {list[i].clone()} else {""}
+}
+priv fn green_form(a:Connection) needs {Mac} {
+    let model = green_choice(a)
+    let lite = model==GREEN_LITE
+    let url = green_base(model)
+    set(a.url_field,c"setStringValue:",ns(url))
+    set(a.url_field,c"setToolTip:",ns(url))
+    set(a.key_field,c"setEnabled:",if lite {0} else {1})
+    let reuse = a.ready && a.preset==GREEN_PROFILE && a.confirmed_model==model && a.key!=""
+    credential(a.key_field,if lite {"Lite · sin clave"} else if reuse {"Deja vacío para usar la clave de sesión"} else {"Clave API de MrGreen"})
+    link_status(a,if lite {"Lite · solo texto y selección, sin herramientas"} else {"La clave se usará solo en api.mrgreen.sh"})
+}
 fn set_profile(h:Hub, id:u64) needs {Mac} {
     let a = h.link
     set(a.picker,c"selectItemAtIndex:",id)
     let same = a.ready && id==a.preset
+    let green = id==GREEN_PROFILE
+    set(a.green_picker,c"setHidden:",if green {0} else {1})
+    set(a.model_field,c"setHidden:",if green {1} else {0})
+    set(a.browse,c"setHidden:",if green {1} else {0})
+    set(a.url_field,c"setEditable:",if id>=5 && id<=8 {1} else {0})
+    if green {
+        let list = green_models()
+        let selected = 0u64
+        if same {
+            for i in 0..list.len() {if list[i]==a.confirmed_model {selected=i}}
+        }
+        set(a.green_picker,c"selectItemAtIndex:",selected)
+        green_form(a)
+        return
+    }
+    set(a.key_field,c"setEnabled:",1)
+    set(a.url_field,c"setToolTip:",0)
     let url = if same {a.base.clone()} else {service_base(id)}
     set(a.url_field,c"setStringValue:",ns(url))
-    set(a.url_field,c"setEditable:",if id>=7 || id==5 || id==6 {1} else {0})
     do_it(a.model_field,c"removeAllItems")
     set(a.model_field,c"setStringValue:",ns(if same {h.lanes[4].model.clone()} else {""}))
     credential(a.key_field,if same && a.key!="" {"Guardada en memoria · deja vacío para usarla"} else {"Opcional para servidores locales"})
@@ -132,7 +175,7 @@ fn link_page(mut s:State, show:bool) needs {Mac} {
     if show {
         let pref = if h.link.ready {h.link.preset} else {0u64}
         set_profile(h,pref)
-        focus(s.ui,h.link.key_field)
+        focus(s.ui,if pref==GREEN_PROFILE {h.link.green_picker} else {h.link.key_field})
     } else {
         focus(s.ui,h.prompt)
         credential(h.link.key_field,"Clave de sesión")
@@ -150,43 +193,66 @@ test "provider inference rejects ambiguous keys and distinguishes adapters" {
     assert service_base(8)==""
 }
 
+// Validation is repeated after stashing the task. An edited model cannot
+// redirect an already confirmed connection or reuse its session credential.
+fn api_problem(a:Connection,model:str) -> str {
+    if a.preset==GREEN_PROFILE {
+        let problem = green_problem(model,a.key)
+        if !problem.is_empty() {return problem}
+        if model!=a.confirmed_model || a.base!=green_base(model) || a.kind!=(if model==GREEN_LITE {1u64} else {0u64}) {
+            return "Elige el modelo de MrGreen en Entorno y confirma la conexión."
+        }
+    } else if a.base==green_base(GREEN_LITE) {
+        return "Elige el perfil MrGreen para usar Lite sin clave."
+    }
+    http_problem(a.kind,a.base,model,a.key)
+}
+
+priv fn reuse_key(a:Connection, choice:u64, url:str, model:str) -> bool {
+    a.ready && choice==a.preset && a.base==url &&
+        (choice!=GREEN_PROFILE || (model!=GREEN_LITE && a.confirmed_model==model))
+}
 fn configure_link(mut s:State) needs {Mac} {
     if s.hub.lanes[4].job.running {link_status(s.hub.link,"Hay una consulta en curso.",true); return}
     let a = s.hub.link
     let id = get(a.picker,c"indexOfSelectedItem")
     let token = field_value(a.key_field).trim()
-    let model = field_value(a.model_field).trim()
+    let model = if id==GREEN_PROFILE {green_choice(a)} else {field_value(a.model_field).trim()}
     let key_hint = guess_key(token)
     let choice = if id == 0 {key_hint} else {id}
-    if choice == 0 || choice > 8 {
+    if choice == 0 || choice >= presets().len() {
         link_status(a,"Elige un proveedor. La clave es ambigua.",true)
         return
     }
-    let url = if choice < 5 {service_base(choice)} else {field_value(a.url_field).trim()}
-    let protocol = if choice == 2 || choice == 8 {1u64} else {0u64}
-    if token=="" && choice==a.preset && a.base==url && a.ready {token=a.key.clone()}
+    let green = choice==GREEN_PROFILE
+    let lite = green && model==GREEN_LITE
+    let url = if green {green_base(model)} else if choice < 5 {service_base(choice)} else {field_value(a.url_field).trim()}
+    let protocol = if choice == 2 || choice == 8 || lite {1u64} else {0u64}
+    if token=="" && reuse_key(a,choice,url,model) {token=a.key.clone()}
     if (choice==5 || choice==6) && !http_problem(protocol,url,"local","").is_empty() {
         link_status(a,"Usa una URL local para este perfil.",true)
         return
     }
-    let problem = http_problem(protocol,url,model,token)
+    let pending = Connection{preset:choice,kind:protocol,base:url.clone(),key:token.clone(),confirmed_model:model.clone()}
+    let problem = api_problem(pending,model)
     if !problem.is_empty() {
         link_status(a,problem,true)
         return
     }
     let name = presets()[choice].clone()
-    let local = http_problem(protocol,url,model,"").is_empty()
+    let local = !green && http_problem(protocol,url,model,"").is_empty()
     let warn = if key_hint > 0 && choice!=key_hint {"El prefijo de la clave sugiere otro proveedor.\n\n"} else {""}
-    let place = if local {"Servidor local"} else {"Servidor remoto"}
+    let place = if lite {"Servidor remoto · sin clave, sujeto a cuota"} else if local {"Servidor local"} else {"Servidor remoto"}
     let message = "$warn$place\n$url\n\nModelo · $model\n\nLa conexión queda en memoria. Cada tarea requerirá confirmación antes de enviar datos."
     if alert("¿Usar $name?",message,"Cancelar","Usar conexión") != 1001 {return}
-    let changed = a.base != url || a.kind != protocol || token!=a.key || model!=s.hub.lanes[4].model
+    let changed = a.preset != choice || a.base != url || a.kind != protocol || token!=a.key || model!=s.hub.lanes[4].model
     s.hub.link.title = name.clone()
     s.hub.link.ready = true
     s.hub.link.key = move token
     s.hub.link.base = url
     s.hub.link.kind = protocol
     s.hub.link.preset = choice
+    s.hub.link.confirmed_model = model.clone()
     s.hub.lanes[4].model = model
     s.hub.lanes[4].provider.name = name
     if changed {
@@ -238,7 +304,8 @@ fn link_action(mut s:State, tag:u64) needs {Mac,std.sys.Fs} {
         77 => {
             let choice = get(s.hub.link.picker,c"indexOfSelectedItem")
             set_profile(s.hub,choice)
-            if choice==5 || choice==6 {focus(s.ui,s.hub.link.model_field)}
+            if choice==GREEN_PROFILE {focus(s.ui,s.hub.link.green_picker)}
+            else if choice==5 || choice==6 {focus(s.ui,s.hub.link.model_field)}
             else {focus(s.ui,s.hub.link.key_field)}
         },
         78 => {
@@ -253,12 +320,59 @@ fn link_action(mut s:State, tag:u64) needs {Mac,std.sys.Fs} {
             s.hub.link.title = ""
             s.hub.link.ready = false
             s.hub.link.preset = 0
+            s.hub.link.confirmed_model = ""
             s.hub.lanes[4] = Lane{provider:Provider{name:"API · local",path:"",hint:"Configurar conexión"}}
             set_profile(s.hub,0)
             link_status(s.hub.link,"Conexión y clave eliminadas")
             show_lane(s.hub,s.root)
         },
-        82 => list_local(mut s.hub.link),
+        82 => {if get(s.hub.link.picker,c"indexOfSelectedItem")!=GREEN_PROFILE {list_local(mut s.hub.link)}},
+        83 => {
+            if get(s.hub.link.picker,c"indexOfSelectedItem")==GREEN_PROFILE {
+                green_form(s.hub.link)
+                if green_choice(s.hub.link)!=GREEN_LITE {focus(s.ui,s.hub.link.key_field)}
+            }
+        },
         _ => (),
+    }
+}
+
+test "MrGreen API binds the key to the confirmed preset, destination and model" {
+    assert presets()[GREEN_PROFILE]=="MrGreen"
+    let a = Connection{ready:true,preset:GREEN_PROFILE,kind:0,base:"https://api.mrgreen.sh/v1",
+                       confirmed_model:"mrgreen/code",key:"fixture"}
+    assert api_problem(a,"mrgreen/code").is_empty()
+    assert reuse_key(a,GREEN_PROFILE,a.base,"mrgreen/code")
+    assert !reuse_key(a,7,a.base,"mrgreen/code")
+    assert !reuse_key(a,GREEN_PROFILE,"https://example.invalid","mrgreen/code")
+    for model in ["mrgreen/lite","mrgreen/fast","mrgreen/future"] {
+        assert !api_problem(a,model).is_empty()
+        assert !reuse_key(a,GREEN_PROFILE,a.base,model)
+    }
+    a.base="https://example.invalid"
+    assert !api_problem(a,"mrgreen/code").is_empty()
+    a.confirmed_model=GREEN_LITE
+    a.base=green_base(GREEN_LITE)
+    a.kind=1
+    assert !api_problem(a,GREEN_LITE).is_empty()
+    a.key=""
+    assert api_problem(a,GREEN_LITE).is_empty()
+    a.preset=8
+    assert !api_problem(a,GREEN_LITE).is_empty()
+}
+
+test "MrGreen API requires a valid key for every paid alias and uses Chat Completions" {
+    for model in green_models() {
+        if model==GREEN_LITE {continue}
+        let a = Connection{preset:GREEN_PROFILE,base:green_base(model),confirmed_model:model.clone()}
+        assert !api_problem(a,model).is_empty()
+        a.key="bad key"
+        assert !api_problem(a,model).is_empty()
+        a.key="fixture"
+        assert api_problem(a,model).is_empty()
+        let cfg = http_config(a.kind,a.base,model,a.key,"texto")
+        assert cfg.contains("https://api.mrgreen.sh/v1/chat/completions")
+        assert cfg.contains("Authorization: Bearer fixture") && !cfg.contains("x-api-key:")
+        assert !cfg.contains("chat.mrgreen.sh")
     }
 }

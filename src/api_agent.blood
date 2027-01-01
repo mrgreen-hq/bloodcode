@@ -1,9 +1,19 @@
 namespace bloodcode
 
+priv fn public_lite(a:Connection) -> bool {
+    a.preset==GREEN_PROFILE && a.confirmed_model==GREEN_LITE
+}
+
+priv fn step_config(a:Connection) -> str {
+    if !api_problem(a,a.run_model).is_empty() {return ""}
+    if public_lite(a) && (a.steps!=0 || a.use_tools || !a.source.is_empty()) {return ""}
+    http_config(a.kind,a.base,a.run_model,a.key,a.prompt)
+}
+
 // An API job has no command runner. Its optional tools are pure operations
 // on a snapshot of the single document the user chose at confirmation time.
 fn run_http_step(mut h:Hub) needs { Mac,std.sys.Fs } {
-    let cfg = http_config(h.link.kind,h.link.base,h.link.run_model,h.link.key,h.link.prompt)
+    let cfg = step_config(h.link)
     let j = launch_http(cfg)
     if !j.running {
         h.lanes[4].log = "No se pudo iniciar la solicitud. Comprueba la conexión y el modelo."
@@ -24,18 +34,25 @@ fn api_task(mut s: State, notice: str = "") needs { Mac,std.sys.Fs } {
     if s.hub.lanes[4].prompt.trim().is_empty() {focus(s.ui,s.hub.prompt);return}
     let a = s.hub.link
     let model = s.hub.lanes[4].model.clone()
-    let error = http_problem(a.kind,a.base,model,a.key)
+    let error = api_problem(a,model)
     if !error.is_empty() {let _ = alert("Revisa la conexión",error);return}
-    let tools = get(s.hub.edit,c"state")==1
+    let lite = public_lite(a)
+    let tools = !lite && get(s.hub.edit,c"state")==1
     let selection = get(s.hub.context,c"state")==1
     let prompt = session_prompt(s,false)
     if prompt=="" || prompt.len()>96000 {let _=alert("Revisa la tarea","Comprueba la selección y limita la solicitud a 96 kB.");return}
+    if lite && !lite_prompt_valid(prompt) {
+        let _=alert("Acorta la tarea de Lite","La consulta completa, incluida la selección, admite hasta 10 000 unidades UTF-16.")
+        return
+    }
     let doc = s.docs[s.active]
     let extra = if selection {"También se compartirá la selección.\n"} else {""}
     let scope = if tools {"El agente podrá pedir líneas o buscar texto en ${doc.name}, incluidos cambios sin guardar. Hasta 4 solicitudes."}
                 else {"Una solicitud con tu tarea y la ruta relativa del archivo en foco, si pertenece al proyecto."}
-    let message = "$notice${a.base}\nModelo · $model\nProyecto · ${base_name(s.root)}\n\n$extra$scope\n\nLa API puede generar cargos. No tiene acceso a comandos, MCP ni escritura."
-    let reading=flow_read_option(notice,s.root,doc.path)
+    let terms = if lite {"Consulta pública sin clave, sujeta a cuota. Lite solo recibe texto y no usa herramientas."}
+                else {"La API puede generar cargos. No tiene acceso a comandos, MCP ni escritura."}
+    let message = "$notice${a.base}\nModelo · $model\nProyecto · ${base_name(s.root)}\n\n$extra$scope\n\n$terms"
+    let reading = if lite {""} else {flow_read_option(notice,s.root,doc.path)}
     if reading!="" {
         message.push("\n\n«Enviar con lectura» permite además pedir líneas y búsquedas en $reading, incluidos cambios sin guardar. Hasta 4 solicitudes.")
     }
@@ -87,7 +104,7 @@ fn finish_http(mut h:Hub) needs {Mac,std.sys.Fs} {
     let code = job.status
     let limit = job.truncated || code==63
     h.lanes[4].job.output = ""
-    if !answer.is_empty() && h.link.use_tools && h.link.steps<4 {
+    if !answer.is_empty() && !public_lite(h.link) && h.link.use_tools && h.link.steps<4 {
         let response = read_tool(h.link.source,answer)
         if !response.is_empty() {
             h.link.trace.push("${h.link.steps}  ·  Lectura local   ${response.len()} B\n")
@@ -100,6 +117,7 @@ fn finish_http(mut h:Hub) needs {Mac,std.sys.Fs} {
     let message = if h.lanes[4].stopped {"Consulta detenida."}
         else if !answer.is_empty() {answer.clone()}
         else if limit {"La respuesta supera 125 kB. Solicita un resultado más breve."}
+        else if public_lite(h.link) {"Lite no respondió. Inténtalo más tarde o abre https://chat.mrgreen.sh/ para consultar sin clave."}
         else if code==22 {"El servidor rechazó la solicitud. Revisa el modelo, la clave y el saldo."}
         else if code==28 {"Se agotó el tiempo de espera."}
         else if code==6 || code==7 {"No se pudo conectar. Revisa el servidor, la red y el puerto."}
@@ -165,5 +183,31 @@ test "two simultaneous CLI jobs never share output or working directory" {
         assert left.status==0 && right.status==0 && left.output!=right.output
         assert std.path.resolve(left.output.trim())?==std.path.resolve(a.path())?
         assert std.path.resolve(right.output.trim())?==std.path.resolve(b.path())?
+    }
+}
+
+test "MrGreen Lite is text only even if tool state survives a provider switch" {
+    provide {Mac,std.sys.Host} {
+        let h = Hub{link:Connection{preset:GREEN_PROFILE,confirmed_model:GREEN_LITE,run_model:GREEN_LITE,
+                                    kind:1,base:green_base(GREEN_LITE),prompt:"hola"}}
+        for _ in 0..5u64 {h.lanes.push(Lane{provider:Provider{name:"fixture",path:"",hint:""}})}
+        assert !step_config(h.link).is_empty()
+        h.link.use_tools=true
+        assert step_config(h.link).is_empty()
+        h.link.use_tools=false
+        h.link.source="private"
+        assert step_config(h.link).is_empty()
+        h.link.source=""
+        h.link.steps=1
+        assert step_config(h.link).is_empty()
+        h.link.use_tools=true
+        h.link.source="private"
+        h.lanes[4].job=Job{status:0,output:r#"{"content":[{"type":"text","text":"{\"bc\":\"lines\",\"from\":1,\"count\":1}"}]}"#}
+        finish_http(mut h)
+        assert h.link.steps==1 && h.link.source=="" && !h.lanes[4].job.running
+        assert h.lanes[4].job.output.contains("lines") && !h.lanes[4].log.contains("private")
+        h.lanes[4].job=Job{status:22,output:"error detail"}
+        finish_http(mut h)
+        assert h.lanes[4].log.contains("https://chat.mrgreen.sh/") && !h.lanes[4].log.contains("error detail")
     }
 }

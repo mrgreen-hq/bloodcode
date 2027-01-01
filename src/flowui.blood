@@ -5,6 +5,9 @@ fn flow_online(h:Hub,id:u64)->bool {
     if id==4 {return h.link.ready}
     !executable(h.lanes[id]).is_empty()
 }
+fn flow_writer(h:Hub,id:u64)->bool {
+    id<4 && !(id==0 && h.lanes[0].model==GREEN_LITE)
+}
 fn flow_default(h:Hub,parallel:bool)->Vec<u64> {
     let primary=h.active
     let order=Vec.new<u64>()
@@ -17,7 +20,8 @@ fn flow_default(h:Hub,parallel:bool)->Vec<u64> {
     let other=if order.len()>=2 {order[1]} else {first}
     let third=if order.len()>=3 {order[2]} else {first}
     if parallel {return [first,other,third]}
-    let writer=if first!=4 {first} else if other!=4 {other} else {3u64}
+    let writer=3u64
+    for id in order {if flow_writer(h,id) {writer=id; break}}
     let reviewer=if writer==first {other} else {first}
     [first,writer,reviewer]
 }
@@ -40,7 +44,8 @@ fn phase_frame(w:f64,h:f64,parallel:bool,index:u64)->Rect {
 }
 fn flow_node(s:State,step:Phase,i:u64,f:Rect,preview:bool)->u64 needs {Mac} {
     let state=step.state
-    let enabled=flow_online(s.hub,step.agent)
+    let readonly=step.edit && !flow_writer(s.hub,step.agent)
+    let enabled=flow_online(s.hub,step.agent) && !readonly
     let status=["En espera","Lista","En curso","Completa","Interrumpida"]
     let colors=[FAINT,BLUE,VIOLET,MINT,RED]
     let ink=if preview {FAINT} else {colors[state]}
@@ -55,7 +60,7 @@ fn flow_node(s:State,step:Phase,i:u64,f:Rect,preview:bool)->u64 needs {Mac} {
     let menu=view(c"NSPopUpButton",p,rect(8.0,(height-132.0)*0.5+46.0,width-16.0,30.0))
     set(get(menu,c"menu"),c"setAutoenablesItems:",0)
     for a in 0..s.hub.lanes.len() {
-        let avail=flow_online(s.hub,a) && !(step.edit && a==4)
+        let avail=flow_online(s.hub,a) && (!step.edit || flow_writer(s.hub,a))
         let title=if a==4 && s.hub.link.ready {"API · ${s.hub.link.title}"} else {s.hub.lanes[a].provider.name.clone()}
         set(menu,c"addItemWithTitle:",ns(if avail {title.clone()} else {"$title   —"}))
         if !avail {set(one(menu,c"itemAtIndex:",a),c"setEnabled:",0)}
@@ -70,10 +75,10 @@ fn flow_node(s:State,step:Phase,i:u64,f:Rect,preview:bool)->u64 needs {Mac} {
     target(menu,box,250+i)
     if preview || state==2 || state==3 {set(menu,c"setEnabled:",0)}
     if preview || state==0 {
-        let desc=if !enabled {"Requiere conexión"} else if step.edit {"Permite editar"} else if preview {"Solo lectura"} else {"Espera resultados"}
+        let desc=if readonly {"Elige un agente con edición"} else if !enabled {"Requiere conexión"} else if step.edit {"Permite editar"} else if preview {"Solo lectura"} else {"Espera resultados"}
         center_text(p,rect(7.0,13.0,width-14.0,19.0),desc,if step.edit {0xFFB18B} else {FAINT},11.5)
     } else {
-        let action=if !enabled && state==1 {"Configurar"} else if state==1 {"Ejecutar"} else if state==2 {"Detener"} else if state==3 {"Ver resultado"} else {"Reintentar"}
+        let action=if readonly && state==1 {"Cambiar agente"} else if !enabled && state==1 {"Configurar"} else if state==1 {"Ejecutar"} else if state==2 {"Detener"} else if state==3 {"Ver resultado"} else {"Reintentar"}
         let _=pill(p,box,260+i,rect(11.0,9.0,width-57.0,29.0),action,0x2B3140,if state==2 {RED} else {ink})
         if state==3 {
             let _=button(p,box,270+i,rect(width-41.0,8.0,32.0,31.0),"arrow.counterclockwise","Volver a preparar esta fase",FAINT)
@@ -139,6 +144,7 @@ fn paint_flow(mut s:State,w:f64,h:f64) needs {Mac} {
 fn flow_command(mut s:State,tag:u64) needs {Mac,std.sys.Fs} {
     if s.board.kind!=2 {return}
     store_goal(mut s)
+    if s.hub.active==0 {stash(mut s.hub)}
     if s.board.flow.steps.is_empty() {
         if tag==240 || tag==241 {s.board.parallel=tag==241}
         else if tag==242 {
@@ -160,7 +166,7 @@ fn flow_command(mut s:State,tag:u64) needs {Mac,std.sys.Fs} {
         if i>=s.board.pickers.len() {return}
         let id=get(s.board.pickers[i],c"indexOfSelectedItem")
         let step=s.board.flow.steps[i]
-        if step.state!=2 && step.state!=3 && flow_online(s.hub,id) && !(step.edit && id==4) {
+        if step.state!=2 && step.state!=3 && flow_online(s.hub,id) && (!step.edit || flow_writer(s.hub,id)) {
             s.board.flow.steps[i].agent=id
         }
     } else if tag>=260 && tag<=272 {
@@ -179,7 +185,9 @@ fn flow_command(mut s:State,tag:u64) needs {Mac,std.sys.Fs} {
             show_patch(s.hub,"$kind   /   ${std.text.upper(title)}",content)
         } else if tag>=265 {hub_action(mut s,60+id)}
         else if state==1 {
-            if !flow_online(s.hub,id) {
+            if s.board.flow.steps[i].edit && !flow_writer(s.hub,id) {
+                let _=alert("Elige un agente con edición","Cambia el agente de Implementación o selecciona otro modelo en Claude Code.")
+            } else if !flow_online(s.hub,id) {
                 hub_action(mut s,60+id)
                 if id<4 {hub_action(mut s,57)}
             } else {run_phase(mut s,i)}

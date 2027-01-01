@@ -66,6 +66,7 @@ fn begin_job(mut s: State, version: bool, notice: str = "") needs { Mac, std.sys
     let args: Vec<str> = ["--version"]
     let env: Vec<str> = ["NO_COLOR=1","TERM=dumb"]
     let config = ""
+    let green = false
     let intro = "$name  ·  --version"
     if !version {
         if !s.hub.home.is_empty() {s.hub.servers=servers_load(s.hub.registry)}
@@ -95,19 +96,35 @@ fn begin_job(mut s: State, version: bool, notice: str = "") needs { Mac, std.sys
         let detail = if edit && i != 2 {"MCP habilitados de BloodCode: ${enabled_count(s.hub)}."}
                      else {"Sin MCP añadidos por BloodCode."}
         let extra = if get(s.hub.context,c"state") == 1 {" Se adjuntará la selección."} else {""}
-        let warning = "$notice$folder\n\n$scope. $detail$extra\n\nLa CLI puede usar sus propios permisos, extensiones y credenciales, enviar contenido al proveedor y generar cargos. Continúa solo si confías en esta carpeta y en sus herramientas."
-        if alert("¿Ejecutar con $name?",warning,"Cancelar","Ejecutar") != 1001 {return}
-        config = config_for(s.hub,i,edit)
-        if config == "!" {let _ = alert("No se pudo escribir la configuración","Revisa los permisos de Application Support."); return}
-        if i == 1 {env.push("OPENCODE_CONFIG=$config")}
-        args = task_args(i,prompt,model,config,edit,s.hub.servers)
-        intro = "$name  ·  $scope\n${base_name(folder)}"
+        green = i==0 && green_requested(model)
+        if green {
+            args = green_args(model,prompt,edit)
+            if args.is_empty() {
+                let message = if model==GREEN_LITE && !edit {"Reduce la tarea y su contexto a 10 000 unidades UTF-16."}
+                              else {green_claude_problem(model,"",edit)}
+                let _ = alert("Revisa el modelo de MrGreen",message)
+                return
+            }
+            let information = "$notice$folder\n$scope.$extra Se incluirá la ruta relativa del archivo en foco, si corresponde."
+            let .Some(key) = green_confirm(model,program,information,edit) else {return}
+            env = green_env(model,key,edit)
+            if env.is_empty() {let _ = alert("Revisa la conexión de MrGreen","Comprueba el modelo y la clave."); return}
+            intro = "$name  ·  $model\n$scope · ${base_name(folder)}"
+        } else {
+            let warning = "$notice$folder\n\n$scope. $detail$extra\n\nLa CLI puede usar sus propios permisos, extensiones y credenciales, enviar contenido al proveedor y generar cargos. Continúa solo si confías en esta carpeta y en sus herramientas."
+            if alert("¿Ejecutar con $name?",warning,"Cancelar","Ejecutar") != 1001 {return}
+            config = config_for(s.hub,i,edit)
+            if config == "!" {let _ = alert("No se pudo escribir la configuración","Revisa los permisos de Application Support."); return}
+            if i == 1 {env.push("OPENCODE_CONFIG=$config")}
+            args = task_args(i,prompt,model,config,edit,s.hub.servers)
+            intro = "$name  ·  $scope\n${base_name(folder)}"
+        }
     }
     if edit {
         s.paths = files(folder)
         s.before = baseline(folder,s.paths)
     }
-    let j = launch(program,args,folder,env)
+    let j = launch(program,args,folder,env,green)
     if edit && !j.running {s.before = Baseline{}}
     s.hub.lanes[i].config_path = config
     s.hub.lanes[i].folder = folder.clone()
@@ -147,6 +164,7 @@ fn tick(mut s: State, stop: bool = false, target_id: u64 = 99) needs { Mac, std.
             let j = s.hub.lanes[i].job
             let result = if j.error != "" {j.error.clone()} else {j.output.replace("\0","�")}
             let title = s.hub.lanes[i].last.clone()
+            if done && s.hub.lanes[i].stopped && j.error!="" {result="Tarea detenida."}
             let trailer = if done {"\n\nSalida ${j.status}"} else {""}
             s.hub.lanes[i].log = "$title\n\n$result$trailer"
             refresh_display = true
@@ -200,7 +218,15 @@ fn hub_action(mut s: State, tag: u64) needs { Mac, std.sys.Fs } {
         wide(mut s,false)
         if tag == 50 {focus(u,if s.board.kind==0 {u.c.view} else {u.win}); return}
     }
-    if tag>=74 && tag<=82 {link_action(mut s,tag);return}
+    if tag==84 {
+        if i==0 && !s.hub.link.visible && !s.hub.managing {
+            stash(mut s.hub)
+            redraw_hub(s.hub,s.root)
+            s.board.changed=true
+        }
+        return
+    }
+    if tag>=74 && tag<=83 {link_action(mut s,tag);return}
     if tag==64 && !s.hub.link.ready {link_action(mut s,74);return}
     if tag==57 && i==4 {link_action(mut s,74);return}
     if s.hub.link.visible {
@@ -282,4 +308,3 @@ fn hub_action(mut s: State, tag: u64) needs { Mac, std.sys.Fs } {
         _ => (),
     }
 }
-
