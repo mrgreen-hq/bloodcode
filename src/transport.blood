@@ -52,6 +52,12 @@ fn http_problem(kind: u64, base: str, model: str, key: str) -> str {
     }
     let local = http_loopback(url.host)
     if !local && url.scheme != "https" { return "HTTP solo se admite en localhost, 127.0.0.1 o [::1]." }
+    // A public text endpoint is not a generic keyless server. In particular,
+    // probes and paid credentials must never reach the chat host.
+    if std.text.eq_ignore_ascii_case(url.host, "chat.mrgreen.sh") {
+        if kind == 1 && base == green_base(GREEN_LITE) && model == GREEN_LITE && key.is_empty() { return "" }
+        return "El chat de MrGreen solo admite Lite sin clave en su ruta pública."
+    }
     if !local && key.is_empty() { return "Indica la clave de la API para el servidor remoto." }
     if key.len() > 4096 { return "La clave de la API es demasiado larga." }
     for i in 0..key.len() {
@@ -71,11 +77,22 @@ fn http_problem(kind: u64, base: str, model: str, key: str) -> str {
     ""
 }
 
-priv fn http_body(kind: u64, model: str, prompt: str) -> str {
+// The server counts UTF-16 units across the entire user message, including
+// the focus path and any explicitly attached selection.
+fn lite_prompt_valid(prompt:str) -> bool {
+    let units = 0u64
+    for c in prompt.chars() {
+        units += if c > 65535 {2u64} else {1u64}
+        if units > 10000 {return false}
+    }
+    !prompt.trim().is_empty()
+}
+
+priv fn http_body(kind: u64, model: str, prompt: str, lite: bool) -> str {
     let json = std.json.Writer.new()
     json.begin_object()
     json.field_str("model", model)
-    if kind == 1 { json.field_u64("max_tokens", 4096) }
+    if kind == 1 { json.field_u64("max_tokens", if lite {2048} else {4096}) }
     json.field_bool("stream", false)
     json.key("messages")
     json.begin_array()
@@ -98,6 +115,8 @@ priv fn http_directive(mut cfg: str, option: str, value: str) {
 
 fn http_config(kind: u64, base: str, model: str, key: str, prompt: str) -> str {
     if !http_problem(kind, base, model, key).is_empty() { return "" }
+    let lite = base == green_base(GREEN_LITE)
+    if lite && !lite_prompt_valid(prompt) { return "" }
     let cfg = "silent\nshow-error\nfail\ngloboff\nno-location\nmax-redirs = 0\ndisallow-username-in-url\n"
     cfg.push("max-filesize = \"$HTTP_REPLY_LIMIT\"\nconnect-timeout = 15\nmax-time = 180\n")
     cfg.push("noproxy = \"*\"\nproxy = \"\"\n")
@@ -114,7 +133,7 @@ fn http_config(kind: u64, base: str, model: str, key: str, prompt: str) -> str {
     } else if !key.is_empty() {
         http_directive(mut cfg, "header", "Authorization: Bearer $key")
     }
-    http_directive(mut cfg, "data-raw", http_body(kind, model, prompt))
+    http_directive(mut cfg, "data-raw", http_body(kind, model, prompt, lite))
     cfg
 }
 
@@ -245,5 +264,32 @@ test "transport never falls back to provider diagnostics or a malformed response
         r#"{"choices":[{"message":{"content":"secret\u0000"}}]}"#,
         r#"{"choices":[{"message":{"content":null}}]}"#] {
         assert http_reply(0, raw).is_empty() && http_reply(1, raw).is_empty()
+    }
+}
+
+test "MrGreen Lite has exactly one keyless Messages target and a bounded payload" {
+    let root = "https://chat.mrgreen.sh/api/bloodcode/v1"
+    let model = "mrgreen/lite"
+    let text = std.text.repeat("🍎", 5000)
+    let cfg = http_config(1, root, model, "", text)
+    assert cfg.contains("url = \"$root/messages\"\n")
+    assert !cfg.contains("x-api-key:") && !cfg.contains("Authorization:") && cfg.contains("no-location\n")
+    let body = http_test_body(cfg)?
+    let json = std.json.Cursor.new(body)
+    assert json.field("max_tokens")?.as_u64()? == 2048
+    assert json.field("model")?.as_str()? == model
+    assert json.field("messages")?.index(0)?.field("content")?.as_str()? == text
+    assert !json.field("stream")?.as_bool()? && !json.opt_field("tools")?.is_some()
+    assert http_config(1, root, model, "", "$text!").is_empty()
+    assert http_config(1, root, model, "", " ").is_empty()
+    assert http_config(0, root, model, "", "hola").is_empty()
+    assert http_config(1, root, "mrgreen/code", "", "hola").is_empty()
+    assert http_config(1, root, model, "fixture", "hola").is_empty()
+    for url in ["$root/", "$root/messages", "https://chat.mrgreen.sh:443/api/bloodcode/v1", "https://CHAT.mrgreen.sh/api/bloodcode/v1"] {
+        assert http_config(1, url, model, "", "hola").is_empty()
+        assert http_config(1, url, model, "fixture", "hola").is_empty()
+    }
+    for url in ["https://api.mrgreen.sh/v1", "https://chat.mrgreen.sh.example.invalid/api/bloodcode/v1"] {
+        assert http_config(1, url, model, "", "hola").is_empty()
     }
 }

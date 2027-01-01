@@ -1,0 +1,190 @@
+namespace bloodcode
+
+// Model routing is local policy. Projects, environment variables and URLs
+// typed into other profiles cannot add a model to the public route.
+const GREEN_PROFILE: u64 = 9
+const GREEN_LITE: str = "mrgreen/lite"
+priv const GREEN_API: str = "https://api.mrgreen.sh"
+priv const GREEN_PUBLIC: str = "https://chat.mrgreen.sh/api/bloodcode"
+
+fn green_models() -> Vec<str> {
+    [GREEN_LITE, "mrgreen/code", "mrgreen/reason", "mrgreen/fast", "mrgreen/pro",
+     "mrgreen/judge", "mrgreen/capable", "mrgreen/economy"]
+}
+
+fn green_base(model: str) -> str {
+    if model == GREEN_LITE { "$GREEN_PUBLIC/v1" }
+    else if green_models().contains(model) { "$GREEN_API/v1" }
+    else { "" }
+}
+
+fn green_problem(model: str, key: str) -> str {
+    if !green_models().contains(model) { return "Elige un modelo del catálogo de MrGreen." }
+    if model == GREEN_LITE {
+        if key.is_empty() { return "" }
+        return "Lite es público. Deja la clave en blanco."
+    }
+    if key.trim().is_empty() { return "Introduce tu clave API de MrGreen." }
+    ""
+}
+
+fn green_claude_models() -> Vec<str> {
+    [GREEN_LITE, "mrgreen/code", "mrgreen/reason"]
+}
+
+fn green_requested(model: str) -> bool {
+    std.text.lower(model).starts_with("mrgreen/")
+}
+
+fn green_claude_problem(model: str, key: str, edit: bool) -> str {
+    if !green_claude_models().contains(model) {
+        return "Claude Code admite mrgreen/code, mrgreen/reason y mrgreen/lite. Para los demás modelos elige MrGreen en Entorno (⇧⌘I)."
+    }
+    if model == GREEN_LITE && edit {
+        return "Lite admite consultas de texto. Desactiva la edición o elige Code o Reason."
+    }
+    let problem = green_problem(model,key)
+    if !problem.is_empty() {return problem}
+    if model != GREEN_LITE {return http_problem(1,green_base(model),model,key)}
+    ""
+}
+
+// Claude Code expects the host (without /v1). Its bare mode requires an
+// API key even for an anonymous gateway. The public marker grants no rights.
+fn green_env(model: str, key: str, edit: bool) -> Vec<str> {
+    if !green_claude_problem(model,key,edit).is_empty() {return Vec.new<str>()}
+    let lite = model == GREEN_LITE
+    let host = if lite {GREEN_PUBLIC} else {GREEN_API}
+    let auth = if lite {"bloodcode-public"} else {key.clone()}
+    let env = [
+        "ANTHROPIC_BASE_URL=$host", "ANTHROPIC_API_KEY=$auth", "ANTHROPIC_MODEL=$model",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL=$model", "ANTHROPIC_DEFAULT_SONNET_MODEL=$model",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL=$model", "CLAUDE_CODE_SUBAGENT_MODEL=$model",
+        "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
+        "DISABLE_AUTOUPDATER=1", "NO_COLOR=1", "TERM=dumb"
+    ]
+    if lite {
+        env.push("CLAUDE_CODE_MAX_OUTPUT_TOKENS=2048")
+        env.push("MAX_THINKING_TOKENS=0")
+    }
+    env
+}
+
+fn green_args(model: str, prompt: str, edit: bool) -> Vec<str> {
+    let lite = model == GREEN_LITE
+    if !green_claude_models().contains(model) || (lite && (edit || !lite_prompt_valid(prompt))) {
+        return Vec.new<str>()
+    }
+    let args = arguments(0,prompt,model,"",edit)
+    if args.is_empty() {return args}
+    let out = ["--bare"]
+    if lite {
+        out.push("--system-prompt")
+        out.push("Responde en texto. Sin herramientas ni acciones externas.")
+    }
+    // The CLI sees only the tools enabled for this invocation. Never launch
+    // configured MCP servers with a MrGreen credential in their environment.
+    for i in 0..args.len() {
+        if lite && i>0 && args[i-1]=="--tools" {out.push("")}
+        else {out.push(args[i].clone())}
+    }
+    out
+}
+
+// The key belongs to one invocation, even when two windows run in parallel.
+fn green_confirm(model: str, program: str, info: str, edit: bool) -> Option<str> needs {Mac} {
+    let endpoint = green_base(model)
+    let notice = "$model\n$endpoint/messages\n\n$info\n\nEjecutable · $program\n"
+    if model == GREEN_LITE {
+        notice.push("Consulta pública con cuota compartida. La CLI envía la tarea, su contexto y metadatos técnicos. Lite procesa solo texto, sin clave, herramientas ni MCP.")
+        let choice=alert("¿Consultar Lite con Claude Code?",notice,"Cancelar","Enviar","Abrir chat web")
+        if choice==1001 {return .Some("")}
+        if choice==1002 {
+            let url = one(cls(c"NSURL"),c"URLWithString:",ns("https://chat.mrgreen.sh/"))
+            let _ = one(get(cls(c"NSWorkspace"),c"sharedWorkspace"),c"openURL:",url)
+        }
+        return .None
+    }
+    notice.push("La CLI recibirá tu clave de MrGreen en su entorno solo para esta tarea. Puede acceder al proyecto y generar cargos. Sin MCP. Usa un ejecutable de confianza.")
+    let dialog = auto(make(c"NSAlert"))
+    set(dialog,c"setMessageText:",ns("¿Usar MrGreen con Claude Code?"))
+    set(dialog,c"setInformativeText:",ns(notice))
+    let field = view(c"NSSecureTextField",0,rect(0.0,0.0,320.0,28.0))
+    set(field,c"setAccessibilityLabel:",ns("Clave API de MrGreen para esta tarea"))
+    set(field,c"setPlaceholderString:",ns("Clave API de MrGreen"))
+    set(dialog,c"setAccessoryView:",field)
+    set(dialog,c"addButtonWithTitle:",ns("Cancelar"))
+    set(dialog,c"addButtonWithTitle:",ns("Ejecutar"))
+    set(get(dialog,c"window"),c"setInitialFirstResponder:",field)
+    let decision = get(dialog,c"runModal")
+    let token = field_value(field).trim()
+    set(field,c"setStringValue:",ns(""))
+    if decision!=1001 {return .None}
+    let problem = green_claude_problem(model,token,edit)
+    if !problem.is_empty() {let _ = alert("Revisa la clave",problem);return .None}
+    .Some(move token)
+}
+
+test "MrGreen CLI restricts public access to an exact model and a fixed origin" {
+    assert green_models().len()==8
+    assert green_requested("MRGREEN/LITE") && !green_requested("sonnet") && !green_requested("")
+    for invalid in ["mrgreen/unknown","mrgreen/LITE","mrgreen/lite/","mrgreen/lite\n","MRGREEN/LITE"] {
+        assert green_env(invalid,"",false).is_empty()
+        assert green_env(invalid,"fixture",false).is_empty()
+        assert green_args(invalid,"test",false).is_empty()
+        assert green_base(invalid).is_empty()
+    }
+    for model in green_models() {
+        let env = green_env(model,"",false)
+        if model==GREEN_LITE {
+            assert env.contains("ANTHROPIC_BASE_URL=https://chat.mrgreen.sh/api/bloodcode")
+            assert env.contains("ANTHROPIC_API_KEY=bloodcode-public")
+            assert env.contains("CLAUDE_CODE_MAX_OUTPUT_TOKENS=2048")
+            assert green_env(model,"fixture",false).is_empty()
+            assert green_env(model,"",true).is_empty()
+        } else {
+            assert env.is_empty()
+            assert green_env(model,"   ",false).is_empty()
+            assert green_env(model,"bad\nkey",false).is_empty()
+            let paid = green_env(model,"fixture",true)
+            if model=="mrgreen/code" || model=="mrgreen/reason" {
+                assert paid.contains("ANTHROPIC_BASE_URL=https://api.mrgreen.sh")
+                assert paid.contains("ANTHROPIC_API_KEY=fixture")
+                assert paid.contains("ANTHROPIC_DEFAULT_HAIKU_MODEL=$model")
+                assert paid.contains("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1")
+            } else {
+                assert paid.is_empty() && green_args(model,"test",false).is_empty()
+            }
+        }
+    }
+}
+
+test "MrGreen Claude keeps the last argument literal and Lite text only" {
+    let prompt = "--dangerous\nprueba con \"comillas\""
+    for model in green_claude_models() {
+        let args = green_args(model,prompt,false)
+        assert args[0]=="--bare" && args.contains("--restricted")
+        assert args.contains("--strict-mcp-config") && !args.contains("--mcp-config")
+        assert args.contains("--no-session-persistence") && args.contains("plan")
+        assert args[args.len()-3]==model && args[args.len()-2]=="--" && args[args.len()-1]==prompt
+        if model==GREEN_LITE {
+            assert args.contains("") && !args.contains("Read,Glob,Grep")
+            assert green_args(model,prompt,true).is_empty()
+            assert green_args(model,std.text.repeat("a",10001),false).is_empty()
+        } else {
+            assert args.contains("Read,Glob,Grep")
+            let edit=green_args(model,prompt,true)
+            assert edit.contains("acceptEdits") && edit.contains("Read,Glob,Grep,Edit,Write")
+            assert !edit.contains("--mcp-config")
+        }
+    }
+}
+
+test "MrGreen Lite cannot become the writer in a multi-agent flow" {
+    let h=Hub{}
+    for i in 0..5u64 {h.lanes.push(Lane{provider:Provider{name:"test",path:"/fixture",hint:""}})}
+    h.lanes[0].model=GREEN_LITE
+    assert !flow_writer(h,0) && flow_default(h,false)==[0u64,3u64,0u64]
+    h.lanes[0].model="mrgreen/code"
+    assert flow_writer(h,0) && flow_default(h,false)[1]==0
+}

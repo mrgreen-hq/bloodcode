@@ -10,7 +10,7 @@ struct Hub {
     link: Connection = Connection{},
     lanes: Vec<Lane> = [], active: u64 = 0, visible: bool = true, managing: bool = false,
     home: str = "", registry: str = "", servers: Vec<Server> = [], current_server: u64 = 0,
-    pane: u64 = 0, body: u64 = 0, output: u64 = 0, model: u64 = 0, prompt: u64 = 0,
+    pane: u64 = 0, body: u64 = 0, output: u64 = 0, model: u64 = 0, claude_model: u64 = 0, prompt: u64 = 0,
     heading: u64 = 0, edit: u64 = 0, context: u64 = 0, send: u64 = 0, banner: u64 = 0,
     states: Vec<u64> = [], marks: Vec<u64> = [], manager: u64 = 0, mcp_list: u64 = 0,
     server_name: u64 = 0, server_address: u64 = 0, server_args: u64 = 0, toggle: u64 = 0,
@@ -93,6 +93,14 @@ fn hub_setup(u: Shell, home: str) -> Hub needs { Mac, std.sys.Fs } {
     let _ = label(body,rect(17.0,y-177.0,90.0,19.0),"Modelo",FAINT,12.0,0.22,8)
     let model_bg = panel(body,rect(79.0,y-182.0,213.0,29.0),0x232630,8,6.0)
     mut_hub.model = input_box(model_bg,rect(8.0,4.0,197.0,20.0),"Por defecto del cliente")
+    let claude = view(c"NSComboBox",body,rect(77.0,y-183.0,217.0,30.0),8)
+    set(claude,c"setAccessibilityLabel:",ns("Modelo de Claude Code o MrGreen"))
+    set(claude,c"setPlaceholderString:",ns("Claude Code o MrGreen"))
+    set(claude,c"setToolTip:",ns("Lite sin clave · Code y Reason con clave · Otros modelos en Entorno"))
+    for model in green_claude_models() {set(claude,c"addItemWithObjectValue:",ns(model))}
+    target(claude,u.inbox,84)
+    set(get(claude,c"cell"),c"setSendsActionOnEndEditing:",1)
+    mut_hub.claude_model = claude
     mut_hub.settings = button(body,u.inbox,57,rect(296.0,y-182.0,30.0,29.0),"slider.horizontal.3","Elegir ejecutable y guardar modelo",FAINT,8)
     mut_hub.heading = label(body,rect(17.0,y-216.0,135.0,18.0),"ACTIVIDAD",FAINT,10.5,0.40,8)
     let _ = button(body,u.inbox,68,rect(154.0,y-220.0,30.0,28.0),"arrowshape.turn.up.right","Pasar respuesta a otro agente  ⇧⌘J",BLUE,8)
@@ -141,6 +149,11 @@ fn traffic(h: Hub) needs { Mac } {
         set(h.states[i],c"setToolTip:",ns(if i==4 {"Configurar API y entorno local"} else {executable(lane)}))
     }
     let on = h.lanes[h.active].job.running
+    let fixed = h.active==4 && h.link.preset==GREEN_PROFILE
+    set(h.model,c"setEditable:",if fixed {0} else {1})
+    let lite = (fixed && h.link.confirmed_model==GREEN_LITE) || (h.active==0 && field_value(h.claude_model).trim()==GREEN_LITE)
+    if lite {set(h.edit,c"setState:",0)}
+    set(h.edit,c"setEnabled:",if lite {0} else {1})
     set(h.edit,c"setTitle:",ns(if h.active == 4 {"Leer archivo"} else {"Permitir edición"}))
     set(h.settings,c"setToolTip:",ns(if h.active == 4 {"Configurar API"} else {"Elegir ejecutable y guardar modelo"}))
     set(h.stop,c"setEnabled:",if on {1} else {0})
@@ -154,25 +167,32 @@ fn redraw_hub(h: Hub, root: str) needs { Mac } {
     set(h.heading,c"setStringValue:",ns("SALIDA   /   ${std.text.upper(name)}"))
     let text = if lane.log != "" {lane.log.clone()}
         else if h.active==4 {
-            if h.link.ready {"${h.link.title}   ·   API\n\n${h.link.base}\n\nLa consulta incluye la tarea y el nombre del archivo en foco. Activa Leer archivo para permitir búsquedas en este documento."}
+            if h.link.preset==GREEN_PROFILE && h.link.confirmed_model==GREEN_LITE {
+                "MrGreen   ·   Lite sin clave\n\nSolo texto. Se comparte tu tarea, la ruta relativa del archivo en foco y la selección si la adjuntas. Límite de 10 000 unidades UTF-16.\n\nCambia de modelo en Entorno   ⇧⌘I"
+            } else if h.link.ready {"${h.link.title}   ·   API\n\n${h.link.base}\n\nLa consulta incluye la tarea y el nombre del archivo en foco. Activa Leer archivo para permitir búsquedas en este documento."}
             else {"Configura tu clave API o elige un modelo local en Entorno   ⇧⌘I."}
         }
         else if executable(lane) == "" {"No se encontró la CLI de $name.\n\nUsa el control junto al modelo para elegir su ejecutable."}
         else {
             let intro = if root.is_empty() {"Abre una carpeta con ⇧⌘O."} else {"Proyecto · ${base_name(root)}"}
-            "$name  ·  CLI\n\n$intro\n${h.link.known.stack}\n${h.link.known.tools}\n\nEscribe una tarea o elige una sugerencia. La revisión es el modo inicial.\n\n⇧⌘I   Entorno, plugins y API"
+            let hint = if h.active==0 {"\n\nMrGreen · Despliega Modelo para elegir Lite sin clave, Code o Reason."} else {""}
+            "$name  ·  CLI\n\n$intro\n${h.link.known.stack}\n${h.link.known.tools}\n\nEscribe una tarea o elige una sugerencia. La revisión es el modo inicial.$hint\n\n⇧⌘I   Entorno, plugins y API"
         }
     set(h.output,c"setString:",ns(text))
     let at = if lane.log == "" {0} else {get(get(h.output,c"string"),c"length")}
     Mac.range(h.output,sel(c"scrollRangeToVisible:"),Span{start:at,size:0})
     let project = if root == "" {"Abre una carpeta   ⇧⌘O"} else {base_name(root)}
     let n = enabled_count(h)
-    banner(h,if h.active == 4 {"$project     ·     API   /   solo lectura"} else {"$project     ·     MCP activos $n"})
+    let green = h.active==0 && green_requested(lane.model)
+    banner(h,if h.active == 4 {"$project     ·     API   /   solo lectura"}
+             else if green {"$project     ·     MrGreen sin MCP"} else {"$project     ·     MCP activos $n"})
 
 }
 fn show_lane(h: Hub, root: str) needs { Mac } {
     let lane = h.lanes[h.active]
-    set(h.model,c"setStringValue:",ns(lane.model))
+    set(h.claude_model,c"setHidden:",if h.active==0 {0} else {1})
+    set(get(h.model,c"superview"),c"setHidden:",if h.active==0 {1} else {0})
+    set(if h.active==0 {h.claude_model} else {h.model},c"setStringValue:",ns(lane.model))
     set(h.model,c"setToolTip:",ns(lane.provider.hint))
     set(h.prompt,c"setString:",ns(lane.prompt))
     set(h.edit,c"setState:",0)
@@ -180,7 +200,7 @@ fn show_lane(h: Hub, root: str) needs { Mac } {
     redraw_hub(h,root)
 }
 fn stash(mut h: Hub) needs { Mac } {
-    let model = field_value(h.model).trim()
+    let model = field_value(if h.active==0 {h.claude_model} else {h.model}).trim()
     let prompt = string_of(get(h.prompt,c"string"))
     h.lanes[h.active].model = model.clone()
     h.lanes[h.active].prompt = prompt
@@ -191,4 +211,3 @@ fn enabled_count(h: Hub) -> u64 {
     for server in h.servers {if server.enabled {n += 1}}
     n
 }
-
