@@ -4,18 +4,18 @@ Esta edición preliminar para equipos **x64** incluye Java 21. Puedes editar arc
 
 ## Abrir la aplicación
 
-Elige el archivo de tu sistema en [Releases](https://github.com/mrgreen-hq/bloodcode/releases). Compara su SHA-256 con el publicado antes de extraerlo. Los ejemplos usan la versión 0.6.0 y una carpeta de descarga sin instalaciones previas.
+Elige el archivo de tu sistema en [Releases](https://github.com/mrgreen-hq/bloodcode/releases). Compara su SHA-256 con el publicado antes de extraerlo. Los ejemplos usan la versión 0.6.1 y una carpeta de descarga sin instalaciones previas.
 
 ### Windows
 
-En PowerShell, desde la carpeta de descarga, comprueba la suma con `Get-FileHash .\BloodCode-0.6.0-windows-x64.zip -Algorithm SHA256`. Usa **Extraer todo** y abre **BloodCode.exe** dentro de la carpeta **BloodCode**. Conserva junto al lanzador el archivo JAR y las carpetas de bibliotecas y de Java.
+En PowerShell, desde la carpeta de descarga, comprueba la suma con `Get-FileHash .\BloodCode-0.6.1-windows-x64.zip -Algorithm SHA256`. Usa **Extraer todo** y abre **BloodCode.exe** dentro de la carpeta **BloodCode**. Conserva junto al lanzador el archivo JAR y las carpetas de bibliotecas y de Java.
 
 ### Linux
 
-Usa una sesión de escritorio. Desde la carpeta de descarga, comprueba la suma con `sha256sum BloodCode-0.6.0-linux-x64.tar.gz`. Extrae el paquete conservando los permisos y abre el lanzador.
+Usa una sesión de escritorio. Desde la carpeta de descarga, comprueba la suma con `sha256sum BloodCode-0.6.1-linux-x64.tar.gz`. Extrae el paquete conservando los permisos y abre el lanzador.
 
 ```sh
-tar -xzf BloodCode-0.6.0-linux-x64.tar.gz
+tar -xzf BloodCode-0.6.1-linux-x64.tar.gz
 ./BloodCode/bloodcode
 ```
 
@@ -29,6 +29,21 @@ Ambos lanzadores aceptan como primer argumento la ruta de un proyecto. Para actu
 4. Pulsa **Ctrl+Intro** o **Revisar y enviar**. Comprueba el destinatario y el texto. Si el modelo es de pago, introduce la clave de MrGreen en el campo protegido de la confirmación. La consulta puede generar cargos. Acepta para enviarla.
 
 **Lite está pendiente de activación en el servidor.** La integración usa `https://chat.mrgreen.sh/api/bloodcode/v1/messages`. Si la ruta aún no responde o se agota la cuota, puedes abrir [Chat web](https://chat.mrgreen.sh/) con **Ctrl+Mayús+I**. El botón abre el navegador sin transferir el borrador. BloodCode nunca reintenta la tarea con un modelo de pago.
+
+## MrGreen Cyber
+
+En **Agentes → MrGreen Cyber…** (**Ctrl+Alt+U**) prepara un triaje, una cronología o un plan de remediación. Selecciona una exportación JSON de Wazuh, Elastic Security o Microsoft Sentinel para obtener recuentos locales. Revisa la vista previa antes de reemplazar tu tarea. Para volver a adjuntar archivos o permitir cambios, sal del modo Cyber.
+
+El [manual de MrGreen Cyber](security-harness.md) incluye un caso ficticio, los formatos aceptados, la conexión de clientes por MCP y las habilidades que acompañan a la aplicación.
+
+## Revisar una tarea antes de compartirla
+
+1. Prepara el borrador y selecciona el modelo. Abre **Agentes → Revisión de seguridad…** con **Ctrl+Mayús+U**. La revisión se ejecuta en tu equipo sin llamar al proveedor ni iniciar el ejecutable.
+2. Comprueba el destino, el tipo de acceso, los permisos de edición y si se adjuntará la selección con su ruta relativa. El resumen indica posibles bloqueos. Si aparece uno, pulsa **Cerrar**, quita los datos sensibles o desactiva **Adjuntar selección** y vuelve a revisar.
+3. Para pedir al agente recomendaciones sobre permisos y protección de datos, pulsa **Añadir al borrador**. BloodCode añade la sugerencia al texto existente, desactiva **Permitir edición** y conserva el estado de **Adjuntar selección**. Puedes editar la pregunta antes de enviarla.
+4. Pulsa **Ctrl+Intro** para ver el mensaje completo. Revisa el texto y, si usas una CLI, el ejecutable y la carpeta. Confirma solo si quieres enviar la tarea.
+
+BloodCode repite los [controles locales](../SECURITY.md) al enviar y oculta las respuestas en las que detecta posibles credenciales o caracteres de control. Una CLI puede leer archivos por su cuenta incluso si desactivas **Adjuntar selección**. Para limitar el contexto a tu mensaje y al fragmento elegido, utiliza la API directa.
 
 ## Elegir modelo y permisos
 
@@ -67,6 +82,7 @@ Al terminar una CLI, BloodCode revisa los archivos abiertos y marca con `!` los 
 | Buscar la siguiente coincidencia | **F3** |
 | Ir a línea | **Ctrl+G** |
 | Enfocar la tarea | **Ctrl+L** |
+| Revisión de seguridad del borrador (desarrollo) | **Ctrl+Mayús+U** |
 | Detener la tarea | **Ctrl+Mayús+.** |
 | Cerrar pestaña o proyecto | **Ctrl+W** o **Ctrl+Mayús+W** |
 
@@ -75,4 +91,4 @@ Al terminar una CLI, BloodCode revisa los archivos abiertos y marca con `!` los 
 - El editor admite texto UTF-8 de hasta 8 MiB con saltos de línea uniformes LF o CRLF. El explorador omite archivos ocultos, enlaces y algunas carpetas generadas. Si indica **índice parcial**, abre una subcarpeta para acotar la búsqueda.
 - Lite admite una pregunta de hasta 10 000 unidades UTF-16, incluido el contexto, y solicita hasta 2 048 tokens de respuesta. Cada tarea admite hasta 96 kB de texto. En Windows las CLI tienen un límite adicional de 15 000 unidades UTF-16.
 - La API espera hasta tres minutos y admite respuestas de hasta 125 000 bytes. Las CLI disponen de cinco minutos y su salida se limita a 128 KiB. Si se supera un límite, reduce la selección o divide la consulta.
-- El grafo de código, los flujos de varias fases y la configuración de servidores MCP del editor siguen siendo funciones de la [edición de macOS](macos.md).
+- El grafo de código, los flujos de varias fases y la gestión de servidores MCP externos siguen siendo funciones de la [edición de macOS](macos.md).

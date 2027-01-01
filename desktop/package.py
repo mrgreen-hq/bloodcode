@@ -113,6 +113,10 @@ def stage(app, build):
     app.mkdir()
     shutil.copyfile(ICON, app / ICON.name)
     shutil.copyfile(build / "BloodCode.jar", app / "BloodCode.jar")
+    for skill in ("triage", "timeline", "remediation"):
+        entry = Path("cyber/skills") / ("mrgreen-cyber-" + skill) / "SKILL.md"
+        (app / entry).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(DESKTOP / entry, app / entry)
     libs = sorted((build / "lib").glob("*.jar"))
     licenses = sorted(p for p in (build / "licenses").rglob("*") if p.is_file())
     if not libs or not licenses:

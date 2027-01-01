@@ -116,7 +116,7 @@ fn dispatch(mut s: State, raw: u64) needs { Mac, std.sys.Fs } {
             return
         },
         21 => {
-            let _ = alert("BloodCode  0.6.0","Editor para Apple Silicon escrito en Blood.\n\n⌘P     Buscar archivo\n⇧⌘F   Buscar en el proyecto\n⌥⌘O   Explorar símbolos\n⌃G     Ir a línea\n⇧⌘P   Ver comandos\n\nUTF-8, hasta 8 MiB por archivo.")
+            let _ = alert("BloodCode  0.6.1","Editor para Apple Silicon escrito en Blood.\n\n⌘P     Buscar archivo\n⇧⌘F   Buscar en el proyecto\n⌥⌘O   Explorar símbolos\n⌃G     Ir a línea\n⇧⌘P   Ver comandos\n\nUTF-8, hasta 8 MiB por archivo.")
             return
         },
         22 | 23 => {

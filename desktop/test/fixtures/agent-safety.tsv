@@ -1,0 +1,34 @@
+text	allow	Localiza el campo password sin mostrar su valor
+text	allow	export API_KEY="$VARIABLE_DE_ENTORNO"
+text	allow	{"sample_token": "ejemplo-de-texto"}
+text	allow	token=12345678901
+text	allow	Authorization: Basic ABCDEFG
+text	allow	ghp_123456789012345
+text	allow	<PEM> PUBLIC KEY-----
+text	allow	Café, mañana, 台北, 🩸
+text	credential	token=123456789012
+text	credential	AUTHORIZATION:Bearer ficticio
+text	credential	authorization: Basic abc123==
+text	credential	{"API-KEY": "demo-sin-valor"}
+text	credential	client_secret = 'demo-sin-valor'
+text	credential	access_token:<NL>  "entrada-ficticia"
+text	credential	ghp_1234567890123456
+text	credential	xoxb-0000000000000000
+text	credential	github_pat_solo_dato_prueba
+text	credential	sk-0000000000000000
+text	private-key	<PEM> RSA PRIVATE KEY-----
+text	private-key	<PEM> OPENSSH PRIVATE KEY-----
+text	private-key	<PEM> PRIVATE KEY-----
+text	control	nombre<RLO>texto
+text	control	<NULL>contenido
+path	allow	examples/.environment
+path	allow	src/keys.ts
+path	allow	notes.pem.txt
+path	allow	doc/id_rsa.pub
+path	sensitive	secrets/.ENV.example
+path	sensitive	.npmrc
+path	sensitive	carpeta\.AWS\perfil
+path	sensitive	config/.ssh/config
+path	sensitive	signing.KEY
+path	sensitive	credentials.json
+path	sensitive	id_ed25519

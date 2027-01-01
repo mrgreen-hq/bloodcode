@@ -21,13 +21,28 @@ La integración forma parte del adaptador de Claude Code en BloodCode. No modifi
 
 ## Primeros pasos
 
-1. Descomprime el ZIP para arm64 y abre **BloodCode.app**. Si prefieres, mueve la aplicación a Aplicaciones. La firma es local ad hoc, sin notarización de Apple. Si macOS no acepta la descarga, puedes compilar el proyecto incluido con las instrucciones de abajo.
+1. Descomprime el ZIP para arm64 y abre **BloodCode.app**. Si prefieres, mueve la aplicación a Aplicaciones. La firma es local ad hoc, sin notarización de Apple. Si macOS no acepta la descarga, puedes [compilar el código fuente](#compilar-y-probar) del repositorio.
 2. Pulsa **⇧⌘O** y elige una carpeta de confianza. Usa **⌘P** para buscar y abrir un archivo. El ejemplo de inicio es editable.
 3. Elige un cliente en **Agentes**. El estetoscopio ejecuta únicamente `--version` en la CLI elegida. «Detectado» indica que se encontró un ejecutable. «CLI verificada» indica que el comando de versión terminó correctamente. Ninguna de esas comprobaciones valida la cuenta.
 4. Deja el modelo vacío para respetar el predeterminado de la CLI o escribe el identificador que acepta ese cliente. El botón de ajustes guarda el modelo y permite cambiar o volver a detectar el ejecutable. Selecciona solo binarios de confianza. Para los modelos habituales, configura tu cuenta en el propio cliente antes de iniciar tareas.
 5. Pulsa **⌘L**. Escribe una tarea o usa *Explicar*, *Revisar* o *Pruebas*. Un ejemplo útil es «Encuentra el origen de una posible pérdida de datos al guardar y propone una prueba de regresión». Pulsa **⌘↩** y revisa el diálogo. Las sugerencias solo rellenan el texto.
-6. Para una segunda opinión, elige una tarea terminada y pulsa **⇧⌘J**. Selecciona otro cliente disponible. Revisa el borrador antes de enviarlo. La salida transferida se limita a 32 kB y se añade al final del texto previo.
+6. Para una segunda opinión, elige una tarea terminada con una respuesta disponible y pulsa **⇧⌘J**. Selecciona otro cliente disponible. Revisa el borrador antes de enviarlo. La salida transferida se limita a 32 kB y se añade al final del texto previo.
 7. Para modificar archivos, guarda el trabajo pendiente, usa un repositorio con respaldo y activa **Permitir edición**. El cliente puede escribir directamente en disco. Pulsa **⇧⌘K** para ver los cambios durante la última edición del proyecto y selecciona un archivo. Si ya estaba abierto, su pestaña conserva el texto anterior hasta que recargues. Compara con **⇧⌘D** y recarga con **⇧⌘R**. La vista de cambios no revierte escrituras.
+
+## MrGreen Cyber
+
+En **Agentes → MrGreen Cyber…** (**⌥⌘U**) prepara un triaje, una cronología o un plan de remediación. Selecciona una exportación JSON de Wazuh, Elastic Security o Microsoft Sentinel para obtener recuentos locales. Revisa la vista previa antes de reemplazar tu tarea. Para volver a adjuntar archivos o permitir cambios, sal del modo Cyber.
+
+El [manual de MrGreen Cyber](security-harness.md) incluye un caso ficticio, los formatos aceptados, la conexión de clientes por MCP y las habilidades que acompañan a la aplicación.
+
+## Revisar una tarea antes de compartirla
+
+1. Elige el agente y escribe una tarea. Si activas **Adjuntar selección**, revisa el fragmento. Con una API compatible, **Leer archivo** permite además consultar el documento activo, incluidos los cambios sin guardar.
+2. Pulsa el escudo de **Actividad** o abre **Agentes → Revisión de seguridad…** con **⇧⌘U**. Comprueba el modelo, el destino, la forma de autenticación, los permisos solicitados, la inclusión de la selección y el tamaño del mensaje. Esta comprobación local funciona sin enviar la tarea ni ejecutar la CLI.
+3. Si aparece un bloqueo, elimina los datos sensibles del borrador, cambia de archivo o desactiva las casillas correspondientes. Aunque desactives ambas, el mensaje puede incluir la ruta relativa del archivo activo. **Cerrar** conserva el borrador.
+4. Si quieres pedir una revisión de permisos y manejo de credenciales, elige **Añadir al borrador**. BloodCode conserva el texto anterior y el estado de **Adjuntar selección**, y desactiva **Permitir edición** o **Leer archivo**, según el agente. Revisa de nuevo la tarea modificada. Para enviarla usa **⌘↩** y confirma el destino.
+
+Los [controles locales](../SECURITY.md) también se aplican al enviar. Una lectura autorizada por API puede hacer que se bloquee la siguiente solicitud si el fragmento obtenido contiene una posible credencial. Los mensajes anteriores ya enviados siguen en manos del proveedor. Una CLI puede acceder por su cuenta a otros archivos con los permisos de tu usuario.
 
 ## Pestañas de documentos y proyectos
 
@@ -150,6 +165,7 @@ El registro se comparte entre ventanas. Al guardar, la app comprueba si otra ven
 | Símbolos, ir a línea, comandos | ⌥⌘O · ⌃G · ⇧⌘P |
 | Actualizar el árbol, ocultar explorador | ⌘R · ⌘B |
 | Escribir tarea, mostrar u ocultar agentes | ⌘L · ⇧⌘L |
+| Revisión de seguridad del borrador (desarrollo) | ⇧⌘U |
 | Ejecutar, solicitar detención, pasar respuesta | ⌘↩ · ⌘. · ⇧⌘J |
 | MCP, cambios de tarea, comparar, recargar | ⇧⌘M · ⇧⌘K · ⇧⌘D · ⇧⌘R |
 
@@ -158,7 +174,7 @@ El registro se comparte entre ventanas. Al guardar, la app comprueba si otra ven
 - Texto UTF-8 de hasta 8 MiB por archivo, con BOM opcional y LF o CRLF uniformes. El guardado comprueba cambios externos y utiliza reemplazo atómico. El resaltado se limita a 512 KiB y 5 000 tokens. Se omite la numeración en documentos de más de 50 000 líneas.
 - Índice limitado a 50 000 archivos, 4 096 carpetas y 32 niveles. Omite ocultos, enlaces y varios directorios generados. La búsqueda de contenido procesa hasta 1 000 archivos y 12 MiB, con un máximo de 120 líneas de resultados.
 - La lista de cambios compara el estado antes y después de una tarea de edición. Puede incluir cambios de otros programas. Examina hasta 3 000 rutas indexadas. Para archivos de texto compatibles guarda hasta 96 KiB por archivo y 5 MiB por captura en memoria. Para otros archivos compara tamaño y fecha. Las diferencias son vistas previas abreviadas de hasta 64 KiB cada una, con 1 MiB total de vistas. La lista se reinicia al cambiar de proyecto o cerrar la aplicación.
-- La interfaz espera eventos de AppKit en reposo. Mientras hay tareas consulta los procesos a intervalos y muestra los últimos 128 KiB de la salida combinada. La captura temporal, desvinculada de su nombre en disco, puede crecer hasta que termina el proceso. La rapidez y consumo de los modelos dependen de las CLI elegidas.
+- Desde la versión 0.6.1, la salida de la CLI se muestra al terminar el proceso y tras la revisión local. Si la captura supera 128 KiB, BloodCode descarta la salida truncada. Si detecta contenido de riesgo en una respuesta, la oculta e impide pasarla a otro agente o fase. Solicita un resultado más breve y sin datos sensibles. La captura temporal, desvinculada de su nombre en disco, puede crecer hasta que termina el proceso.
 
 ## Compilar y probar
 
@@ -175,4 +191,4 @@ open build/BloodCode.app
 
 También puedes indicar el ejecutable con `BLOOD=/ruta/al/compilador/blood ./build.sh`. Para abrir un proyecto como argumento, usa `build/BloodCode.app/Contents/MacOS/BloodCode /ruta/al/proyecto`. Para regenerar el icono opcionalmente, ejecuta `(cd icon && blood run icon.main && cp BloodCode.icns ../resources/)` antes de compilar.
 
-La suite incluye 108 pruebas nativas. Las pruebas de integración usan procesos locales y archivos temporales. En una copia aislada de la aplicación se probó la navegación entre archivos y proyectos, el salto desde una relación a su línea de código, el borrador de impacto y una doble revisión completa con respuestas simuladas de un proceso local. No se usaron claves reales ni se verificaron inferencias en vivo, autenticación, MCP remoto o ejecución de agy.
+Las pruebas de integración usan procesos locales y archivos temporales. En una copia aislada de la aplicación se probó la navegación entre archivos y proyectos, el salto desde una relación a su línea de código, el borrador de impacto y una doble revisión completa con respuestas simuladas de un proceso local. No se usaron claves reales ni se verificaron inferencias en vivo, autenticación, MCP remoto o ejecución de agy.

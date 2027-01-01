@@ -1,0 +1,71 @@
+namespace bloodcode
+
+priv fn cyber_connection() needs { Mac } {
+    let binary = string_of(get(get(cls(c"NSBundle"),c"mainBundle"),c"executablePath"))
+    if binary.is_empty() {return}
+    let command = std.json.encode(binary)
+    let config = "{\"mcpServers\":{\"mrgreen-cyber\":{\"command\":$command,\"args\":[\"--cyber-mcp\"]}}}"
+    let details = "Añade mrgreen-cyber a la configuración de tu cliente MCP de confianza. El servidor local ofrece bloodcode_alert_summary y tres prompts. Procesa el JSON que le entregue el cliente. No utiliza cuentas ni hace consultas de red.\n\n$config"
+    if alert("Conectar por MCP · stdio",details,"Cerrar","Copiar JSON") == 1001 {
+        let paste = get(cls(c"NSPasteboard"),c"generalPasteboard")
+        do_it(paste,c"clearContents")
+        let _ = Mac.two(paste,sel(c"setString:forType:"),ns(config),ns("public.utf8-plain-text"))
+    }
+}
+
+fn cyber_panel(mut s: State) needs { Mac } {
+    let dialog = auto(make(c"NSAlert"))
+    set(dialog,c"setMessageText:",ns("MrGreen Cyber"))
+    set(dialog,c"setInformativeText:",ns("Prepara una tarea defensiva para tu agente. Puedes resumir hasta 200 alertas de una exportación JSON seleccionada. Solo se incluirán los recuentos por gravedad."))
+    let pane = view(c"NSView",0,rect(0.0,0.0,420.0,167.0))
+    let _ = label(pane,rect(3.0,143.0,205.0,19.0),"PLATAFORMA",FAINT,11.0)
+    let _ = label(pane,rect(216.0,143.0,202.0,19.0),"HABILIDAD",FAINT,11.0)
+    let source = view(c"NSPopUpButton",pane,rect(0.0,106.0,206.0,32.0))
+    for item in ["Wazuh","Elastic Security","Microsoft Sentinel"] { set(source,c"addItemWithTitle:",ns(item)) }
+    let task = view(c"NSPopUpButton",pane,rect(213.0,106.0,207.0,32.0))
+    for item in ["Triaje","Cronología","Remediación"] { set(task,c"addItemWithTitle:",ns(item)) }
+    let reference = input_box(pane,rect(3.0,67.0,410.0,29.0),"Referencia opcional sin datos personales, p. ej. INC-42")
+    let include = switch_box(pane,rect(2.0,32.0,414.0,24.0),"Resumir las alertas del JSON seleccionado en el editor")
+    let _ = label(pane,rect(3.0,3.0,413.0,21.0),"Análisis local  ·  96 kB máx.  ·  Sin envío automático",FAINT,12.0)
+    set(dialog,c"setAccessoryView:",pane)
+    for name in ["Vista previa","Cancelar","Conectar MCP…"] { set(dialog,c"addButtonWithTitle:",ns(name)) }
+    loop {
+        let choice = get(dialog,c"runModal")
+        if choice==1002 {cyber_connection();return}
+        if choice!=1000 {return}
+        let sources = ["wazuh","elastic","sentinel"]
+        let tasks = ["triage","timeline","remediation"]
+        let raw = ""
+        if get(include,c"state")==1 {
+            let selection = cursor(s.ui.c)
+            if selection.size==0 || selection.size>96000 || s.board.kind!=0 ||
+               sensitive_attachment(s.docs[s.active].path) {
+                let _ = alert("Revisa la selección","Selecciona JSON en un documento permitido antes de abrir Cyber. El límite es de 96 000 bytes.")
+                return
+            }
+            raw=string_of(Mac.piece(get(s.ui.c.view,c"string"),sel(c"substringWithRange:"),selection))
+            if raw.is_empty() || get(ns(raw),c"length")!=selection.size {let _ = alert("Revisa el texto","Selecciona JSON válido sin caracteres nulos.");return}
+        }
+        let request = CyberRequest{skill:tasks[get(task,c"indexOfSelectedItem")].clone(),case_id:agent_field(reference),
+                                   platform:sources[get(source,c"indexOfSelectedItem")].clone()}
+        let draft = cyber_draft(request,raw)
+        if draft.is_empty() {
+            let _ = alert("Revisa los datos","Usa una referencia de hasta 40 letras ASCII o números, con guiones internos. Comprueba plataforma, JSON, gravedad y límites. Evita incluir credenciales.")
+            continue
+        }
+        let replace = !string_of(get(s.hub.prompt,c"string")).trim().is_empty()
+        let action = if replace {"Reemplazar borrador"} else {"Usar borrador"}
+        let title = "Vista previa · ${s.hub.lanes[s.hub.active].provider.name}"
+        let note = "\n\nSe desactivarán la edición y los adjuntos. Revisa los permisos de tu agente antes de enviarlo. Una CLI puede acceder al proyecto."
+        if alert(title,"$draft$note","Volver",action)!=1001 {continue}
+        set(s.hub.prompt,c"setString:",ns(draft))
+        set(s.hub.context,c"setState:",0)
+        set(s.hub.edit,c"setState:",0)
+        s.hub.lanes[s.hub.active].cyber = true
+        stash(mut s.hub)
+        redraw_hub(s.hub,s.root)
+        focus(s.ui,s.hub.prompt)
+        banner(s.hub,"Cyber · Sin enviar · Salir desde Agentes")
+        return
+    }
+}

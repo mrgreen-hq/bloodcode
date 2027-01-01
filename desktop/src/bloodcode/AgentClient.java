@@ -62,7 +62,8 @@ final class AgentClient {
         if (model == null) return false;
         if (models(provider).contains(model)) return true;
         return provider != Provider.MRGREEN && MODEL.matcher(model).matches()
-                && !model.toLowerCase(Locale.ROOT).startsWith("mrgreen/");
+                && !model.toLowerCase(Locale.ROOT).startsWith("mrgreen/")
+                && AgentSafety.risk(model).isEmpty();
     }
 
     static boolean requiresKey(Provider provider, String model) {
@@ -84,9 +85,7 @@ final class AgentClient {
     static String validate(Provider provider, String model, String prompt, boolean edit) {
         if (!validModel(provider, model)) return "Elige un modelo válido para este proveedor.";
         if (edit && !canEdit(provider, model)) return "Este modelo solo admite consultas de texto.";
-        if (prompt == null || prompt.isBlank() || prompt.indexOf('\0') >= 0) {
-            return "Escribe una tarea sin caracteres nulos.";
-        }
+        if (prompt == null || prompt.isBlank()) return "Escribe una tarea.";
         if (LITE.equals(model) && prompt.length() > 10_000) {
             return "Reduce la tarea y su contexto a 10 000 unidades UTF-16 para Lite.";
         }
@@ -96,7 +95,22 @@ final class AgentClient {
         if (WINDOWS && provider != Provider.MRGREEN && prompt.length() > 15_000) {
             return "En Windows reduce la tarea de la CLI a 15 000 unidades UTF-16.";
         }
-        return "";
+        return AgentSafety.promptProblem(prompt);
+    }
+
+    /** The dialog and worker check the same immutable text and attachment origin. */
+    record Draft(Provider provider, String model, String prompt, boolean edit, String attachment) {
+        String problem() {
+            if (attachment != null) {
+                if (attachment.isEmpty()) return "Selecciona el fragmento que quieras compartir.";
+                if (AgentSafety.sensitiveAttachment(attachment)) {
+                    return "El archivo puede contener secretos. Desactiva «Adjuntar selección».";
+                }
+            }
+            return validate(provider, model, prompt, edit);
+        }
+
+        @Override public String toString() { return "Draft[" + provider + "]"; }
     }
 
     synchronized void cancel() {
@@ -107,14 +121,21 @@ final class AgentClient {
     /** Consumes the key buffer even on validation failure or cancellation. */
     String run(Provider provider, String model, String prompt, boolean edit, char[] key,
                Path project, Path executable) throws Exception {
+        return run(new Draft(provider, model, prompt, edit, null), key, project, executable);
+    }
+
+    String run(Draft draft, char[] key, Path project, Path executable) throws Exception {
         try {
             synchronized (this) {
                 if (cancelled) throw new InterruptedException();
                 if (active != null) throw new IllegalStateException("Ya hay una tarea en curso.");
                 active = Thread.currentThread();
             }
-            String problem = validate(provider, model, prompt, edit);
+            String problem = draft.problem();
             if (!problem.isEmpty()) throw new IllegalArgumentException(problem);
+            Provider provider = draft.provider();
+            String model = draft.model();
+            String prompt = draft.prompt();
             String token = key == null ? "" : new String(key);
             if (requiresKey(provider, model)) {
                 if (token.isEmpty() || token.length() > 4096 || MARKER.equals(token) ||
@@ -128,12 +149,13 @@ final class AgentClient {
             if (Thread.interrupted()) throw new InterruptedException();
             String answer = provider == Provider.MRGREEN
                     ? AgentHttp.ask(transport, model, prompt, token)
-                    : cli(provider, model, prompt, edit, token, project, executable);
+                    : cli(provider, model, prompt, draft.edit(), token, project, executable);
             synchronized (this) {
                 if (Thread.interrupted() || cancelled) throw new InterruptedException();
             }
-            if (answer.isBlank() || answer.indexOf('\0') >= 0) {
-                throw new IOException("El agente no devolvió un mensaje válido.");
+            if (answer.isBlank()) throw new IOException("El agente no devolvió un mensaje válido.");
+            if (!AgentSafety.risk(answer).isEmpty()) {
+                throw new IOException("Se ocultó la respuesta por una posible credencial o un carácter de control.");
             }
             return token.isEmpty() ? answer : answer.replace(token, "[clave oculta]");
         } finally {

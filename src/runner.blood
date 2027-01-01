@@ -15,8 +15,6 @@ pub struct Job {
     priv observed: u64 = 0,
 }
 
-fn job_size(j: Job) -> u64 {j.observed}
-
 priv fn job_invalid(s: str) -> bool {
     std.bytes.find_byte(s, 0, s.len(), 0) < s.len()
 }

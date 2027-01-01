@@ -25,6 +25,8 @@ fn choices() -> Vec<Row> {
         Row{title:"Detectar agente",action:75,icon:"sparkles",ink:0x89DFB8},
         Row{title:"Escribir tarea",detail:"⌘L",action:51,icon:"sparkles",ink:RED},
         Row{title:"Gestionar MCP",detail:"⇧⌘M",action:52,icon:"point.3.connected.trianglepath.dotted",ink:BLUE},
+        Row{title:"MrGreen Cyber…",detail:"⌥⌘U",action:85,icon:"shield.lefthalf.filled",ink:0x89DFB8},
+        Row{title:"Revisión de seguridad…",detail:"⇧⌘U",action:69,icon:"checkmark.shield",ink:0x89DFB8},
         Row{title:"Pasar respuesta…",detail:"⇧⌘J",action:68,icon:"arrowshape.turn.up.right",ink:BLUE},
         Row{title:"Cambios de la tarea",detail:"⇧⌘K",action:25,icon:"list.bullet.rectangle",ink:BLUE},
         Row{title:"Comparar con disco",detail:"⇧⌘D",action:59,icon:"arrow.left.arrow.right"},

@@ -45,6 +45,8 @@ fn run_phase(mut s: State, index: u64) needs { Mac, std.sys.Fs } {
     // hub_action stashed the user's previous draft. Only the phase prompt
     // is authorized here. The API's edit checkbox enables document tools.
     let draft = s.hub.lanes[id].prompt.clone()
+    let cyber = s.hub.lanes[id].cyber
+    s.hub.lanes[id].cyber = false
     set(s.hub.prompt, c"setString:", ns(prompt))
     set(s.hub.context, c"setState:", 0)
     set(s.hub.edit, c"setState:", if edit { 1 } else { 0 })
@@ -53,6 +55,8 @@ fn run_phase(mut s: State, index: u64) needs { Mac, std.sys.Fs } {
     set(s.hub.context, c"setState:", 0)
     set(s.hub.prompt, c"setString:", ns(draft))
     s.hub.lanes[id].prompt = move draft
+    s.hub.lanes[id].cyber = cyber
+    if cyber {redraw_hub(s.hub,s.root)}
     if !s.hub.lanes[id].job.running { return }
     if !flow_attach(mut s.board.flow, mut s.hub.lanes[id], id, index, s.root) {
         tick(mut s, true, id)

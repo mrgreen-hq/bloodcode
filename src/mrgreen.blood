@@ -24,7 +24,7 @@ fn green_problem(model: str, key: str) -> str {
         if key.is_empty() { return "" }
         return "Lite es público. Deja la clave en blanco."
     }
-    if key.trim().is_empty() { return "Introduce tu clave API de MrGreen." }
+    if key.trim().is_empty() || key=="bloodcode-public" { return "Introduce tu clave API de MrGreen." }
     ""
 }
 

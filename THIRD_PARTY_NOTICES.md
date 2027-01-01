@@ -11,4 +11,4 @@ La [licencia de BloodCode](LICENSE) se aplica al trabajo propio. Los paquetes ma
 | [Error Prone Annotations](https://errorprone.info/) | 2.41.0 | Apache 2.0, Google |
 | [Liberica JRE](https://bell-sw.com/pages/downloads/) · Windows y Linux | 21.0.13.1+5 | OpenJDK, GPLv2 con excepción de Classpath donde corresponda y avisos de otros componentes incluidos en `runtime/legal/` |
 
-Windows y Linux incluyen `licenses/Apache-2.0.txt`, `licenses/RSyntaxTextArea.txt` y los JAR originales. En la [misma entrega](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.6.0) se ofrece el código del runtime en `bellsoft-jdk21.0.13.1+5-src.tar.gz`. Las CLI opcionales y los servicios externos tienen sus propios términos y se instalan o contratan por separado.
+Windows y Linux incluyen `licenses/Apache-2.0.txt`, `licenses/RSyntaxTextArea.txt` y los JAR originales. En la [misma entrega](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.6.1) se ofrece el código del runtime en `bellsoft-jdk21.0.13.1+5-src.tar.gz`. Las CLI opcionales y los servicios externos tienen sus propios términos y se instalan o contratan por separado.
