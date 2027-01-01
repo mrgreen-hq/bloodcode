@@ -1,0 +1,284 @@
+namespace bloodcode
+
+/// Local hints for the agent picker. These observations say nothing about
+/// account status, running model servers or the contents of configuration files.
+pub struct Discovery {
+    stack: str = "", tools: str = "", plugins: str = "", detail: str = "",
+    preferred: u64 = 99, ollama: bool = false, studio: bool = false,
+}
+
+/// Always intersect a suggestion with the actual available lanes. Custom paths
+/// selected in the UI may differ from those visible during automatic discovery.
+pub fn best_cli(d: Discovery, available: Vec<bool>) -> u64 {
+    let n = std.num.min(available.len(), 4u64)
+    if d.preferred < n && available[d.preferred] { return d.preferred }
+    for i in 0..n { if available[i] { return i } }
+    99
+}
+
+priv fn discover_dir(path: str) -> bool needs { std.sys.Fs } {
+    if !path.starts_with("/") || path == "/" || path.contains("\0") ||
+       path.contains("/../") || path.ends_with("/..") { return false }
+    let info = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => return false }
+    info.kind is .Dir
+}
+
+// Relative names below come exclusively from fixed lists, never from a file.
+// Do not traverse project symlinks, including links in intermediate positions.
+priv fn discover_marker(base: str, name: str) -> bool needs { std.sys.Fs } {
+    if base.is_empty() { return false }
+    let path = base.clone()
+    let parts = name.split("/")
+    for i in 0..parts.len() {
+        path = std.path.join(path, parts[i])
+        let meta = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => return false }
+        if !(meta.kind is .Dir) && !(i + 1 == parts.len() && meta.kind is .File) { return false }
+    }
+    true
+}
+
+priv fn discover_any(base: str, names: Vec<str>) -> bool needs { std.sys.Fs } {
+    for name in names { if discover_marker(base, name) { return true } }
+    false
+}
+
+priv fn discover_xcode(root: str) -> bool needs { std.sys.Fs } {
+    if root.is_empty() { return false }
+    if root.ends_with(".xcodeproj") || root.ends_with(".xcworkspace") { return true }
+    let leaf = std.path.file_name(root) ?? ""
+    if discover_any(root, ["$leaf.xcodeproj", "$leaf.xcworkspace", "project.pbxproj"]) { return true }
+    // Fs.list materializes one directory. Skip large roots before requesting
+    // the listing, inspect at most 256 top-level names, never recurse.
+    let st = try { std.sys.Fs.lstat(root)? } catch { std.sys.IoError { .. } => return false }
+    if st.len > 65536 { return false }
+    let entries = std.sys.Fs.list(root) ?? Vec.new<std.sys.DirEntry>()
+    for i in 0..std.num.min(entries.len(), 256u64) {
+        let e = entries[i]
+        if e.kind is .Dir && (e.name.ends_with(".xcodeproj") || e.name.ends_with(".xcworkspace")) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn discover_stack(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let found = Vec.new<str>()
+    if root.is_empty() { return found }
+    if discover_marker(root, "package.blood") { found.push("Blood") }
+    if discover_xcode(root) { found.push("Xcode") }
+    if discover_marker(root, "Package.swift") { found.push("Swift") }
+    if discover_marker(root, "Cargo.toml") { found.push("Rust") }
+    if discover_marker(root, "package.json") { found.push("Node.js") }
+    if discover_marker(root, "tsconfig.json") { found.push("TypeScript") }
+    if discover_any(root, ["pyproject.toml", "requirements.txt", "setup.py", "Pipfile"]) { found.push("Python") }
+    if discover_any(root, ["go.mod", "go.work"]) { found.push("Go") }
+    if discover_any(root, ["CMakeLists.txt", "meson.build"]) { found.push("C/C++") }
+    if discover_marker(root, "build.zig") { found.push("Zig") }
+    if discover_any(root, ["build.gradle.kts", "build.gradle", "pom.xml"]) { found.push("JVM") }
+    if discover_marker(root, "composer.json") { found.push("PHP") }
+    if discover_marker(root, "Gemfile") { found.push("Ruby") }
+    if discover_marker(root, "pubspec.yaml") { found.push("Dart") }
+    if discover_any(root, ["Dockerfile", "compose.yaml", "docker-compose.yml"]) { found.push("Docker") }
+    if discover_marker(root, "Makefile") { found.push("Make") }
+    if discover_marker(root, ".git") { found.push("Git") }
+    found
+}
+
+// Look only in known installation locations. Neither PATH entries nor project
+// executables can make a runtime appear in this list.
+priv fn discover_tool(home: str, name: str, extra: str = "") -> bool needs { std.sys.Fs } {
+    let locations: Vec<str> = ["/opt/homebrew/bin/$name", "/usr/local/bin/$name", "/usr/bin/$name"]
+    if !home.is_empty() {
+        locations.push("$home/.local/bin/$name")
+        if !extra.is_empty() { locations.push(std.path.join(home, extra)) }
+    }
+    for path in locations {
+        let dest = try { std.path.resolve(path)? } catch { std.sys.IoError { .. } => continue }
+        let system = dest.starts_with("/opt/homebrew/") || dest.starts_with("/usr/local/") ||
+                     dest.starts_with("/usr/bin/") || dest.starts_with("/Applications/")
+        let personal = !home.is_empty() && (dest.starts_with("$home/.local/") ||
+                       dest.starts_with("$home/.cargo/") || dest.starts_with("$home/.lmstudio/") ||
+                       dest.starts_with("$home/.bun/") || dest.starts_with("$home/Applications/"))
+        if !system && !personal { continue }
+        let st = try { std.sys.Fs.lstat(dest)? } catch { std.sys.IoError { .. } => continue }
+        if st.kind is .File && (st.mode & 0o111u16) != 0u16 && (st.mode & 0o002u16) == 0u16 { return true }
+    }
+    false
+}
+
+priv fn discover_join(names: Vec<str>, empty: str) -> str {
+    if names.is_empty() { empty.clone() } else { std.text.join(names, " · ") }
+}
+
+priv fn discover_short(names: Vec<str>, empty: str) -> str {
+    if names.is_empty() { return empty.clone() }
+    let result = names[0].clone()
+    let i = 1u64
+    while i < names.len() && result.len() + names[i].len() < 32 {
+        result.push(" · ")
+        result.push(names[i])
+        i += 1
+    }
+    if i < names.len() {
+        let extra = names.len() - i
+        result.push(" +$extra")
+    }
+    result
+}
+
+/// Fixed metadata probes and one shallow project-root scan. No subprocesses,
+/// file reads, network calls, profile loading, settings imports or mutations.
+pub fn discover(root: str, home: str) -> Discovery needs { std.sys.Fs } {
+    let project = if discover_dir(root) { root.clone() } else { "" }
+    let user = if discover_dir(home) { home.clone() } else { "" }
+    let stack = discover_stack(project)
+    let tools = Vec.new<str>()
+    let plugins = Vec.new<str>()
+    let local = Vec.new<str>()
+    let global = Vec.new<str>()
+    let mcp = Vec.new<str>()
+    let candidates = providers(user)
+    let available = Vec.new<bool>()
+    let agents = Vec.new<str>()
+    for provider in candidates {
+        let installed = !provider.path.is_empty()
+        available.push(installed)
+        if installed { agents.push(provider.name.clone()) }
+    }
+
+    let d = Discovery {}
+    d.ollama = discover_dir("/Applications/Ollama.app") ||
+        (!user.is_empty() && discover_dir("$user/Applications/Ollama.app")) ||
+        discover_tool(user, "ollama")
+    d.studio = discover_dir("/Applications/LM Studio.app") ||
+        (!user.is_empty() && discover_dir("$user/Applications/LM Studio.app")) ||
+        discover_tool(user, "lms", ".lmstudio/bin/lms")
+    if d.ollama { tools.push("Ollama") }
+    if d.studio { tools.push("LM Studio") }
+    if discover_tool(user, "blood") { tools.push("Blood") }
+    if discover_dir("/Applications/Xcode.app") { tools.push("Xcode") }
+    if discover_tool(user, "cargo", ".cargo/bin/cargo") { tools.push("Cargo") }
+    if discover_tool(user, "bun", ".bun/bin/bun") { tools.push("Bun") }
+    for name in ["git", "node", "npm", "pnpm", "python3", "uv", "go", "rg", "docker"] {
+        if discover_tool(user, name) { tools.push(name.clone()) }
+    }
+
+    // Project-specific instructions outrank generic conventions and global
+    // folders. An existing folder is evidence only, not a count of plugins.
+    let ranks: Vec<u64> = [0u64, 0u64, 0u64, 0u64]
+    for pair in [("CLAUDE.md", 0u64), (".claude", 0u64), (".claude-plugin", 0u64),
+                 ("opencode.json", 1u64), ("opencode.jsonc", 1u64), (".opencode", 1u64),
+                 ("GEMINI.md", 2u64), (".antigravity", 2u64), (".agents/rules", 2u64),
+                 (".codex", 3u64), ("AGENTS.override.md", 3u64), ("AGENTS.md", 3u64)] {
+        if discover_marker(project, pair.0) {
+            local.push(pair.0.clone())
+            let weight = if pair.0 == "AGENTS.md" { 2u64 } else { 8u64 }
+            ranks[pair.1] += weight
+        }
+    }
+    if discover_any(project, [".claude-plugin", ".claude/plugins", ".claude/skills"]) { plugins.push("Claude") }
+    if discover_any(project, [".opencode/plugins", ".opencode/plugin", ".opencode/skills"]) { plugins.push("OpenCode") }
+    if discover_any(project, [".codex/plugins", ".codex/skills"]) { plugins.push("Codex") }
+    if discover_any(project, [".agents/plugins", ".agents/skills", ".agent/skills"]) { plugins.push("Agentes") }
+    for pair in [(".claude/plugins", "Claude"), (".claude/skills", "Claude"),
+                 (".codex/plugins", "Codex"), (".codex/skills", "Codex"),
+                 (".config/opencode/plugins", "OpenCode"), (".config/opencode/plugin", "OpenCode"),
+                 (".gemini/config/plugins", "Antigravity"), (".gemini/antigravity/skills", "Antigravity"),
+                 (".agents/skills", "Agentes")] {
+        if discover_marker(user, pair.0) {
+            global.push(pair.0.clone())
+            if !plugins.contains(pair.1) { plugins.push(pair.1.clone()) }
+        }
+    }
+    for name in [".mcp.json", "mcp.json", ".vscode/mcp.json", ".cursor/mcp.json", ".agents/mcp_config.json"] {
+        if discover_marker(project, name) {
+            mcp.push(name.clone())
+            if name == ".agents/mcp_config.json" { ranks[2] += 5 }
+        }
+    }
+    if discover_marker(user, ".gemini/config/mcp_config.json") { mcp.push("~/.gemini/config/mcp_config.json") }
+    if discover_marker(user, "Library/Application Support/BloodCode/servers.json") { mcp.push("Registro de BloodCode") }
+    if !mcp.is_empty() { plugins.push("MCP") }
+
+    let score = 0u64
+    for i in 0..4u64 {
+        if ranks[i] == 0 { continue }
+        let value = if available[i] { ranks[i] + 100 } else { ranks[i] }
+        if value > score { d.preferred = i; score = value }
+    }
+    let choice = best_cli(d, available)
+    let suggestion = if choice == 99 {
+        "Selecciona una CLI en los ajustes del agente antes de enviar una tarea."
+    } else if choice == d.preferred {
+        let name = candidates[choice].name
+        "Prueba $name en modo revisión. Hay instrucciones o ajustes relacionados en el proyecto."
+    } else {
+        let name = candidates[choice].name
+        "Prueba $name en modo revisión. Es la primera CLI disponible sin una preferencia específica."
+    }
+    let s = discover_join(stack, if project.is_empty() { "Sin proyecto abierto" } else { "Sin tecnología identificada" })
+    let t = discover_join(tools, "Sin herramientas detectadas")
+    let c = discover_join(agents, "Sin CLI detectada")
+    let l = discover_join(local, "Sin marcadores")
+    let g = discover_join(global, "Sin carpetas detectadas")
+    let m = discover_join(mcp, "Sin marcadores MCP")
+    let p = discover_join(plugins, "Sin extensiones detectadas")
+    d.stack = discover_short(stack, s)
+    d.tools = discover_short(tools, t)
+    d.plugins = discover_short(plugins, p)
+    d.detail = "$suggestion\n\nProyecto\n$s\n\nAgentes disponibles\n$c\n\nHerramientas locales\n$t\n\nInstrucciones y ajustes del proyecto\n$l\n\nExtensiones y habilidades\n$p\n\nCarpetas de usuario\n$g\n\nConfiguración MCP\n$m\n\nDetección local por nombres y metadatos. No se comprueban sesiones, modelos, servidores activos ni el contenido de los archivos."
+    d
+}
+
+test "discovery recognizes project technology without reading file contents" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/Editor.xcodeproj")?
+        std.sys.Fs.make_dir_all("/project/.claude-plugin")?
+        std.sys.Fs.make_dir_all("/project/.vscode")?
+        for name in ["package.blood", "Cargo.toml", "package.json", "CLAUDE.md", "AGENTS.md", ".vscode/mcp.json"] {
+            std.sys.write_text(std.path.join("/project", name), "NEVER DISPLAY THIS CONTENT")?
+        }
+        let d = discover("/project", "/home")
+        assert d.stack.contains("Blood") && d.stack.contains("Xcode")
+        assert d.detail.contains("Rust") && d.detail.contains("Node.js")
+        assert d.detail.contains("CLAUDE.md") && d.detail.contains(".vscode/mcp.json")
+        assert !d.detail.contains("NEVER DISPLAY THIS CONTENT")
+        assert d.plugins.contains("Claude") && d.plugins.contains("MCP")
+        assert d.preferred == 0
+    }
+}
+
+test "discovery respects provider availability and safe empty defaults" {
+    provide { std.sys.MemFs } {
+        let blank = discover("", "")
+        assert blank.preferred == 99 && !blank.studio && !blank.ollama
+        assert best_cli(blank, []) == 99
+        assert best_cli(blank, [false, false, false, false, true]) == 99
+        assert best_cli(blank, [false, true, false, true]) == 1
+        assert best_cli(Discovery { preferred: 2 }, [true, false, true]) == 2
+        assert best_cli(Discovery { preferred: 3 }, [true]) == 0
+        std.sys.Fs.make_dir_all("/project/.codex")?
+        assert discover("/project", "").preferred == 3
+        std.sys.Fs.make_dir_all("/other/.opencode")?
+        assert discover("/other", "").preferred == 1
+        std.sys.Fs.make_dir_all("/agy/.agents/rules")?
+        assert discover("/agy", "").preferred == 2
+    }
+}
+
+test "discovery separates local model apps, user extensions and project links" {
+    provide { std.sys.MemFs } {
+        for name in ["/home/Applications/LM Studio.app", "/Applications/Ollama.app",
+                     "/home/.codex/plugins", "/home/.config/opencode/plugins", "/project", "/unrelated"] {
+            std.sys.Fs.make_dir_all(name)?
+        }
+        std.sys.write_text("/unrelated/mcp.json", "not for display")?
+        std.sys.Fs.symlink("/unrelated", "/project/.vscode")?
+        std.sys.Fs.symlink("/unrelated/mcp.json", "/project/CLAUDE.md")?
+        let d = discover("/project", "/home")
+        assert d.studio && d.ollama && d.tools.contains("LM Studio") && d.tools.contains("Ollama")
+        assert d.plugins.contains("Codex") && d.plugins.contains("OpenCode")
+        assert !d.detail.contains(".vscode/mcp.json") && !d.detail.contains("CLAUDE.md")
+        assert d.preferred == 99
+    }
+}

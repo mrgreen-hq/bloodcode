@@ -1,0 +1,212 @@
+namespace bloodcode
+
+fn flow_online(h:Hub,id:u64)->bool {
+    if id>=h.lanes.len() {return false}
+    if id==4 {return h.link.ready}
+    !executable(h.lanes[id]).is_empty()
+}
+fn flow_default(h:Hub,parallel:bool)->Vec<u64> {
+    let primary=h.active
+    let order=Vec.new<u64>()
+    if flow_online(h,primary) {order.push(primary)}
+    for id in [3u64,0u64,1u64,2u64,4u64] {
+        if id!=primary && flow_online(h,id) {order.push(id)}
+    }
+    if order.is_empty() {return [0u64,3u64,1u64]}
+    let first=order[0]
+    let other=if order.len()>=2 {order[1]} else {first}
+    let third=if order.len()>=3 {order[2]} else {first}
+    if parallel {return [first,other,third]}
+    let writer=if first!=4 {first} else if other!=4 {other} else {3u64}
+    let reviewer=if writer==first {other} else {first}
+    [first,writer,reviewer]
+}
+fn flow_busy(f:Flow)->bool {
+    for step in f.steps {if step.state==2 {return true}}
+    false
+}
+fn phase_frame(w:f64,h:f64,parallel:bool,index:u64)->Rect {
+    let cy=(h-88.0)*0.5
+    if parallel {
+        let size=std.num.min(285.0,w*0.34)
+        let shift=std.num.min(122.0,(h-214.0)*0.25)
+        let x=if index==2 {w*0.74} else {w*0.26}
+        let y=if index==0 {cy+shift} else if index==1 {cy-shift} else {cy}
+        return rect(x-size*0.5,y-65.0,size,130.0)
+    }
+    let size=std.num.min(270.0,(w-108.0)/3.0)
+    let x=20.0+index.to_f64()*((w-40.0-size)*0.5)
+    rect(x,cy-76.0,size,152.0)
+}
+fn flow_node(s:State,step:Phase,i:u64,f:Rect,preview:bool)->u64 needs {Mac} {
+    let state=step.state
+    let enabled=flow_online(s.hub,step.agent)
+    let status=["En espera","Lista","En curso","Completa","Interrumpida"]
+    let colors=[FAINT,BLUE,VIOLET,MINT,RED]
+    let ink=if preview {FAINT} else {colors[state]}
+    let name=if preview {if step.edit {"Edición"} else {"Análisis"}} else {status[state].clone()}
+    let stroke=if preview || state==0 {0x373E4D} else {ink}
+    let p=card(s.board.sheet,f,stroke,if state==2 {0x261E36} else {0x191D26})
+    let box=s.ui.inbox
+    let width=f.w-2.0
+    let height=f.h-2.0
+    let _=label(p,rect(13.0,height-25.0,width-28.0,16.0),"0${i+1}    /    $name",ink,11.0,0.34)
+    let _=label(p,rect(13.0,height-51.0,width-26.0,24.0),step.title,TEXT,15.5,0.38)
+    let menu=view(c"NSPopUpButton",p,rect(8.0,(height-132.0)*0.5+46.0,width-16.0,30.0))
+    set(get(menu,c"menu"),c"setAutoenablesItems:",0)
+    for a in 0..s.hub.lanes.len() {
+        let avail=flow_online(s.hub,a) && !(step.edit && a==4)
+        let title=if a==4 && s.hub.link.ready {"API · ${s.hub.link.title}"} else {s.hub.lanes[a].provider.name.clone()}
+        set(menu,c"addItemWithTitle:",ns(if avail {title.clone()} else {"$title   —"}))
+        if !avail {set(one(menu,c"itemAtIndex:",a),c"setEnabled:",0)}
+    }
+    if !step.client.is_empty() && (state==2 || state==3) {
+        let selected=one(menu,c"itemAtIndex:",step.agent)
+        set(selected,c"setTitle:",ns(step.client))
+        set(menu,c"setToolTip:",ns(step.client))
+    }
+    set(menu,c"selectItemAtIndex:",step.agent)
+    set(menu,c"setAccessibilityLabel:",ns("Agente de ${step.title}"))
+    target(menu,box,250+i)
+    if preview || state==2 || state==3 {set(menu,c"setEnabled:",0)}
+    if preview || state==0 {
+        let desc=if !enabled {"Requiere conexión"} else if step.edit {"Permite editar"} else if preview {"Solo lectura"} else {"Espera resultados"}
+        center_text(p,rect(7.0,13.0,width-14.0,19.0),desc,if step.edit {0xFFB18B} else {FAINT},11.5)
+    } else {
+        let action=if !enabled && state==1 {"Configurar"} else if state==1 {"Ejecutar"} else if state==2 {"Detener"} else if state==3 {"Ver resultado"} else {"Reintentar"}
+        let _=pill(p,box,260+i,rect(11.0,9.0,width-57.0,29.0),action,0x2B3140,if state==2 {RED} else {ink})
+        if state==3 {
+            let _=button(p,box,270+i,rect(width-41.0,8.0,32.0,31.0),"arrow.counterclockwise","Volver a preparar esta fase",FAINT)
+        } else {
+            let _=button(p,box,265+i,rect(width-41.0,8.0,32.0,31.0),"eye",if state==1 {"Ver instrucciones y contexto"} else {"Mostrar agente y salida"},FAINT)
+        }
+    }
+    menu
+}
+fn paint_flow(mut s:State,w:f64,h:f64) needs {Mac} {
+    let p=s.board.sheet
+    let box=s.ui.inbox
+    let preview=s.board.flow.steps.is_empty()
+    let parallel=s.board.parallel
+    let example_flow=new_flow("Vista previa",parallel,flow_default(s.hub,parallel))
+    let canvas=diagram(w,h)
+    grid_dots(w,h)
+    for i in 0..2u64 {
+        let a=phase_frame(w,h,parallel,i)
+        let b=phase_frame(w,h,parallel,if parallel {2} else {i+1})
+        let ink=if !preview && s.board.flow.steps[i].state==3 {MINT} else {0x8267ACu64}
+        wire(Pair{x:a.x+a.w,y:a.y+a.h*0.5},Pair{x:b.x,y:b.y+b.h*0.5+if parallel {if i==0 {18.0} else {-18.0}} else {0.0}},ink)
+    }
+    finish_diagram(p,canvas,rect(0.0,0.0,w,h))
+    let _=panel(p,rect(0.0,h-140.0,w,140.0),BASE)
+    let _=panel(p,rect(0.0,h-141.0,w,1.0),BORDER)
+    let _=label(p,rect(20.0,h-39.0,250.0,25.0),"Flujo de agentes",TEXT,18.0,0.36)
+    if preview {
+        let _=pill(p,box,240,rect(w-306.0,h-43.0,135.0,30.0),"Plan y edición",if !parallel {0x332843} else {PANEL},if !parallel {VIOLET} else {FAINT})
+        let _=pill(p,box,241,rect(w-165.0,h-43.0,145.0,30.0),"Doble revisión",if parallel {0x332843} else {PANEL},if parallel {VIOLET} else {FAINT})
+    } else {
+        let mut_count=0u64
+        for step in s.board.flow.steps {if step.state==3 {mut_count+=1}}
+        let template=if parallel {"Doble revisión"} else {"Plan y edición"}
+        let title=label(p,rect(270.0,h-38.0,w-292.0,22.0),"$template    /    $mut_count de 3 completadas",if mut_count==3 {MINT} else {VIOLET},13.0,0.26)
+        set(title,c"setAlignment:",2)
+    }
+    let field=box_text(p,rect(20.0,h-126.0,w-192.0,69.0),preview,0,0x1C202A)
+    set(field,c"setAccessibilityLabel:",ns("Objetivo del flujo"))
+    set(field,c"setString:",ns(if preview {s.board.draft.clone()} else {s.board.flow.goal.clone()}))
+    if preview {
+        s.board.input=field
+        let _=pill(p,box,242,rect(w-157.0,h-101.0,137.0,37.0),"Crear flujo   ⌘↵",0x45315E,0xE1CCFF)
+        center_text(p,rect(w-157.0,h-125.0,137.0,18.0),"Sin ejecutar",FAINT,11.0)
+    } else {
+        let b=pill(p,box,243,rect(w-157.0,h-108.0,137.0,34.0),"Nuevo flujo",0x252A35,TEXT)
+        if flow_busy(s.board.flow) {set(b,c"setEnabled:",0)}
+    }
+    let picks=Vec.new<u64>()
+    for i in 0..3u64 {
+        let f=phase_frame(w,h,parallel,i)
+        if preview {picks.push(flow_node(s,example_flow.steps[i],i,f,true))}
+        else {picks.push(flow_node(s,s.board.flow.steps[i],i,f,false))}
+    }
+    s.board.pickers=move picks
+    let _=panel(p,rect(0.0,0.0,w,51.0),PANEL)
+    let note=if preview {"Escribe el objetivo arriba. Después podrás asignar un agente a cada fase."}
+        else if parallel {"Usa agentes distintos para ejecutar ambas revisiones a la vez."}
+        else {"Solo Implementación puede editar. Revisa el contexto con el icono del ojo."}
+    let _=label(p,rect(20.0,14.0,w-186.0,21.0),note,FAINT,12.0)
+    let _=pill(p,box,if s.root.is_empty() {3} else {74},rect(w-150.0,10.0,130.0,31.0),if s.root.is_empty() {"Abrir carpeta…"} else {"Conexiones…"},0x292D38,TEXT)
+}
+fn flow_command(mut s:State,tag:u64) needs {Mac,std.sys.Fs} {
+    if s.board.kind!=2 {return}
+    store_goal(mut s)
+    if s.board.flow.steps.is_empty() {
+        if tag==240 || tag==241 {s.board.parallel=tag==241}
+        else if tag==242 {
+            if s.root.is_empty() {s.request=3;return}
+            if s.board.draft.trim().is_empty() || s.board.draft.len()>48000 || s.board.draft.contains("\0") {
+                let _=alert("Escribe un objetivo","El objetivo debe contener texto y ocupar como máximo 48 kB.")
+                focus(s.ui,s.board.input)
+                return
+            }
+            let ids=flow_default(s.hub,s.board.parallel)
+            s.board.flow=new_flow(s.board.draft,s.board.parallel,ids)
+        } else {return}
+    } else if tag==243 {
+        if flow_busy(s.board.flow) {return}
+        if alert("¿Preparar otro flujo?","Se descartarán los resultados de estas fases. Se conservará el objetivo como borrador.","Cancelar","Continuar")!=1001 {return}
+        s.board.flow=Flow{}
+    } else if tag>=250 && tag<=252 {
+        let i=tag-250
+        if i>=s.board.pickers.len() {return}
+        let id=get(s.board.pickers[i],c"indexOfSelectedItem")
+        let step=s.board.flow.steps[i]
+        if step.state!=2 && step.state!=3 && flow_online(s.hub,id) && !(step.edit && id==4) {
+            s.board.flow.steps[i].agent=id
+        }
+    } else if tag>=260 && tag<=272 {
+        let i=(tag-260)%5
+        if i>=3 {return}
+        let state=s.board.flow.steps[i].state
+        let id=s.board.flow.steps[i].agent
+        if tag>=270 {
+            if alert("¿Repetir la fase?","Los resultados que dependan de esta fase volverán a estar pendientes.","Cancelar","Preparar")!=1001 {return}
+            if !phase_retry(mut s.board.flow,i) {let _=alert("Fase en uso","Espera a que termine su fase dependiente.")}
+        } else if (tag>=265 && state==1) || (tag<265 && state==3) {
+            let title=s.board.flow.steps[i].title.clone()
+            let content=if state==1 {phase_prompt(s.board.flow,i)} else {"${s.board.flow.steps[i].client}\n\n${s.board.flow.steps[i].answer}"}
+            hub_action(mut s,51)
+            let kind=if state==1 {"TAREA"} else {"RESULTADO"}
+            show_patch(s.hub,"$kind   /   ${std.text.upper(title)}",content)
+        } else if tag>=265 {hub_action(mut s,60+id)}
+        else if state==1 {
+            if !flow_online(s.hub,id) {
+                hub_action(mut s,60+id)
+                if id<4 {hub_action(mut s,57)}
+            } else {run_phase(mut s,i)}
+        } else if state==2 {stop_phase(mut s,i)}
+        else if state==4 {let _=phase_retry(mut s.board.flow,i)}
+    }
+    paint_board(mut s)
+    if s.board.input!=0 {focus(s.ui,s.board.input)}
+}
+
+test "automatic assignment separates parallel reviewers and keeps API away from edits" {
+    let h=Hub{active:4,link:Connection{ready:true}}
+    for i in 0..5u64 {h.lanes.push(Lane{provider:Provider{name:"test",hint:"",path:if i==1 {"/cli"} else {""}}})}
+    assert flow_default(h,true)==[4u64,1u64,4u64]
+    assert flow_default(h,false)==[4u64,1u64,4u64]
+    h.lanes[1].provider.path=""
+    assert flow_default(h,false)[1]!=4
+    assert flow_default(h,true)==[4u64,4u64,4u64]
+}
+
+test "flow diagrams fit compact windows and keep adjacent controls apart" {
+    for parallel in [true,false] {
+        let a=phase_frame(704.0,508.0,parallel,0)
+        let b=phase_frame(704.0,508.0,parallel,1)
+        let c=phase_frame(704.0,508.0,parallel,2)
+        assert a.y+a.h<508.0-140.0 && b.y>51.0 && c.x+c.w<704.0
+        if parallel {assert b.y+b.h<a.y} else {assert a.x+a.w<b.x}
+        assert b.x+b.w<c.x
+    }
+}

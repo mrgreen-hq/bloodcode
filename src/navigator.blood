@@ -1,0 +1,209 @@
+namespace bloodcode
+
+fn choices() -> Vec<Row> {
+    [
+        Row{title:"Abrir proyecto…",detail:"⇧⌘O",action:3,icon:"folder",ink:BLUE},
+        Row{title:"Abrir archivo…",detail:"⌘O",action:2,icon:"doc",ink:BLUE},
+        Row{title:"Nuevo archivo",detail:"⌘N",action:1,icon:"square.and.pencil",ink:BLUE},
+        Row{title:"Abrir rápido",detail:"⌘P",action:13,icon:"magnifyingglass"},
+        Row{title:"Buscar en proyecto",detail:"⇧⌘F",action:15,icon:"doc.text.magnifyingglass"},
+        Row{title:"Ir a símbolo",detail:"⌥⌘O",action:14,icon:"list.bullet.indent",ink:0xC7A3FF},
+        Row{title:"Buscar y reemplazar",detail:"⌘F",action:10,icon:"text.magnifyingglass"},
+        Row{title:"Ir a línea",detail:"⌃G",action:16,icon:"number"},
+        Row{title:"Guardar",detail:"⌘S",action:4,icon:"square.and.arrow.down"},
+        Row{title:"Guardar como…",detail:"⇧⌘S",action:5,icon:"square.and.arrow.down.on.square"},
+        Row{title:"Actualizar proyecto",detail:"⌘R",action:8,icon:"arrow.clockwise"},
+        Row{title:"Ocultar panel",detail:"⌘B",action:7,icon:"sidebar.left"},
+        Row{title:"Grafo del proyecto",detail:"⌥⌘G",action:221,icon:"point.3.connected.trianglepath.dotted",ink:0x89DFB8},
+        Row{title:"Flujo de agentes",detail:"⌥⌘A",action:222,icon:"arrow.triangle.branch",ink:0xC7A3FF},
+        Row{title:"Agrupar proyectos",detail:"⌥⌘T",action:95,icon:"square.stack"},
+        Row{title:"Fijar o soltar pestaña",detail:"⌥⌘P",action:200,icon:"pin"},
+        Row{title:"Reabrir pestaña",detail:"⇧⌘T",action:203,icon:"arrow.uturn.backward"},
+        Row{title:"Cerrar otras pestañas",action:204,icon:"xmark"},
+        Row{title:"Proyectos en paralelo",detail:"⌥⌘2",action:92,icon:"rectangle.split.2x1",ink:BLUE},
+        Row{title:"Entorno y API",detail:"⇧⌘I",action:74,icon:"cpu",ink:0x89DFB8},
+        Row{title:"Detectar agente",action:75,icon:"sparkles",ink:0x89DFB8},
+        Row{title:"Escribir tarea",detail:"⌘L",action:51,icon:"sparkles",ink:RED},
+        Row{title:"Gestionar MCP",detail:"⇧⌘M",action:52,icon:"point.3.connected.trianglepath.dotted",ink:BLUE},
+        Row{title:"Pasar respuesta…",detail:"⇧⌘J",action:68,icon:"arrowshape.turn.up.right",ink:BLUE},
+        Row{title:"Cambios de la tarea",detail:"⇧⌘K",action:25,icon:"list.bullet.rectangle",ink:BLUE},
+        Row{title:"Comparar con disco",detail:"⇧⌘D",action:59,icon:"arrow.left.arrow.right"},
+        Row{title:"Recargar desde disco",detail:"⇧⌘R",action:56,icon:"arrow.down.doc"},
+        Row{title:"Mostrar u ocultar agentes",detail:"⇧⌘L",action:50,icon:"sidebar.right"},
+        Row{title:"Ver ejemplo Blood",action:24,icon:"drop.fill",ink:RED},
+        Row{title:"Acerca de BloodCode",action:21,icon:"info.circle"},
+    ]
+}
+fn results(s: State, submitted: bool) -> Vec<Row> needs { std.sys.Fs } {
+    let q = s.query
+    let rows = Vec.new<Row>()
+    let doc = s.docs[s.active]
+    if s.mode == 13 {
+        if s.root == "" {
+            for r in move choices() {
+                if r.action <= 3 || r.action == 14 || r.action == 10 || r.action == 221 || r.action == 222 || r.action == 51 || r.action == 52 || r.action == 24 {
+                    if q == "" || std.text.lower(r.title).contains(std.text.lower(q)) {rows.push(move r)}
+                }
+            }
+            if q == "" { rows.push(Row{title:"Ver comandos",detail:"⇧⌘P",action:20,icon:"command",ink:RED}) }
+        } else if q.is_empty() {
+            return tree_rows(s.paths,s.expanded,50000)
+        } else {
+            for path in fuzzy(s.paths,q,300) {rows.push(file_row(path))}
+        }
+    } else if s.mode == 25 {
+        return change_rows(s.changes.items,q)
+    } else if s.mode == 20 {
+        for r in move choices() {
+            if std.text.lower(r.title).contains(std.text.lower(q)) {rows.push(move r)}
+        }
+    } else if s.mode == 14 {
+        for ln in symbols(doc.text) {
+            let split = ln.find(" ") ?? 0
+            if split == 0 { continue }
+            let title = ln[split+1..ln.len()].trim()
+            if !std.text.lower(title).contains(std.text.lower(q)) {continue}
+            let n = std.num.parse_u64(ln[0..split]) ?? 1
+            rows.push(Row{title,detail:"Línea $n",line:n,icon:"function",ink:0xBEA3FF,action:42})
+            if rows.len() >= 1000 {break}
+        }
+    } else if s.mode == 16 {
+        let n = std.num.parse_u64(q.trim()) ?? 0
+        if n > 0 && n <= s.offsets.len() {
+            rows.push(Row{title:"Ir a la línea $n",line:n,icon:"arrow.turn.down.right",ink:BLUE,action:42})
+        }
+    } else if s.mode == 15 {
+        if s.root.is_empty() {rows.push(Row{title:"Abrir proyecto…",detail:"⇧⌘O",action:3,icon:"folder",ink:BLUE})}
+        else if submitted && !q.is_empty() {
+            for ln in project_matches(s.root,s.paths,q) {
+                let parts = ln.split("\t")
+                if parts.len() < 3 {continue}
+                let n = std.num.parse_u64(parts[1]) ?? 1
+                let r = file_row(parts[0])
+                rows.push(Row{title:"${r.title} · $n",detail:parts[2].clone(),path:r.path,line:n,
+                    icon:r.icon,ink:r.ink,action:41})
+            }
+        }
+    } else if s.mode == 10 {
+        let hits = occurrences(doc.text,q,300)
+        for offset in hits {
+            let ln = line_at(s.offsets,offset)
+            let col = offset-s.offsets[ln-1]+1
+            rows.push(Row{title:"Línea $ln, columna $col",action:43,line:offset,icon:"text.alignleft",ink:BLUE})
+        }
+    }
+    rows
+}
+fn nav_controls(u: Shell, mode: u64) needs { Mac } {
+    clear(u.toolbar)
+    let icons = ["folder","doc.text.magnifyingglass","list.bullet.indent","text.magnifyingglass","command"]
+    let tips = ["Archivos  ⌘P","Buscar en proyecto  ⇧⌘F","Símbolos  ⌥⌘O","Buscar y reemplazar  ⌘F","Comandos  ⇧⌘P"]
+    let kinds = [13u64,15u64,14u64,10u64,20u64]
+    for i in 0..5u64 {
+        let x = 3.0+i.to_f64()*46.0
+        let selected = kinds[i] == mode
+        if selected { let _ = panel(u.toolbar,rect(x,3.0,44.0,28.0),0x34222C,0,6.0) }
+        let _ = button(u.toolbar,u.inbox,kinds[i],rect(x,2.0,44.0,30.0),icons[i],tips[i],if selected {RED} else {FAINT})
+    }
+    let placeholder = match mode {
+        10 => "Buscar en archivo",
+        14 => "Filtrar símbolos",
+        15 => "Texto y luego Intro",
+        16 => "Número de línea",
+        20 => "Escribe un comando",
+        25 => "Filtrar cambios",
+        _ => "Buscar archivo   ⌘P",
+    }
+    set(u.search,c"setPlaceholderString:",ns(placeholder))
+    set(u.search,c"setAccessibilityLabel:",ns(placeholder))
+    set(u.replacement,c"setHidden:",if mode == 10 {0} else {1})
+    let h = bounds(u.left).h
+    let shift = if mode == 10 {40.0} else {0.0}
+    locate(u.heading,rect(16.0,h-157.0-shift,220.0,16.0))
+    locate(u.list,rect(0.0,30.0,254.0,h-195.0-shift))
+}
+fn row_height(r: Row) -> f64 { if r.detail == "" {28.0} else {45.0} }
+const PAGE_SIZE: u64 = 80
+fn draw_rows(s: State) needs { Mac } {
+    let u = s.ui
+    clear(u.sheet)
+    let first = s.page*PAGE_SIZE
+    let last = std.num.min(s.rows.len(),first+PAGE_SIZE)
+    let all = s.rows.len()
+    let mut_height = if first != 0 {32.0} else {0.0}
+    for i in first..last { mut_height += row_height(s.rows[i]) }
+    if last < all {mut_height += 32.0}
+    let height = std.num.max(bounds(u.list).h,mut_height+12.0)
+    locate(u.sheet,rect(0.0,0.0,254.0,height))
+    let y = height-4.0
+    if first != 0 {
+        y -= 32.0
+        let _ = text_button(u.sheet,u.inbox,33,rect(18.0,y,208.0,32.0),"↑  Anteriores",BLUE,12.0)
+    }
+    let chosen = s.docs[s.active].path
+    for i in first..last {
+        let r = s.rows[i]
+        let h = row_height(r)
+        y -= h
+        let active = ((s.query != "" || s.mode == 25) && i == s.pick_row) ||
+            (s.mode == 13 && s.query.is_empty() && r.action == 41 && chosen == std.path.join(s.root,r.path))
+        let l = (std.num.min(r.depth,7u64)*13).to_f64()+12.0
+        if active { let _ = panel(u.sheet,rect(7.0,y+1.0,239.0,h-2.0),0x2A2F3A,0,6.0) }
+        let row_id = 4000+i
+        let _ = button(u.sheet,u.inbox,row_id,rect(l,y,24.0,h),r.icon,r.title,r.ink)
+        let full = r.detail == ""
+        let b = text_button(u.sheet,u.inbox,row_id,rect(l+29.0,y+if full {0.0} else {19.0},198.0-l,if full {h} else {24.0}),
+                  r.title,if active {0xFFFFFF} else {TEXT},12.5,if r.action == 40 {0.24} else {0.0})
+        set(b,c"setToolTip:",ns(if r.path == "" {r.title.clone()} else {r.path.clone()}))
+        if !full {
+            let _ = text_button(u.sheet,u.inbox,row_id,rect(l+29.0,y+1.0,198.0-l,19.0),r.detail,FAINT,11.0)
+        }
+    }
+    if last < all {
+        let _ = text_button(u.sheet,u.inbox,34,rect(18.0,y-32.0,205.0,30.0),"Siguientes  ↓",BLUE,12.0)
+    }
+    let clip = get(u.list,c"contentView")
+    Mac.point(clip,sel(c"scrollToPoint:"),Pair{x:0.0,y:height-bounds(clip).h})
+    set(u.list,c"reflectScrolledClipView:",clip)
+}
+fn refresh(mut s: State, submitted: bool = false) needs { Mac, std.sys.Fs } {
+    s.page = 0
+    s.pick_row = 0
+    s.rows = results(s,submitted)
+    let h = match s.mode {
+        10 => "COINCIDENCIAS",
+        14 => "SÍMBOLOS",
+        15 => "BUSCAR EN PROYECTO",
+        16 => "IR A LÍNEA",
+        20 => "COMANDOS",
+        25 => if s.author == "" {"CAMBIOS"} else {"CAMBIOS   /   ${std.text.upper(s.author)}"},
+        _ => if s.root.is_empty() {"INICIO"} else {std.text.upper(base_name(s.root))},
+    }
+    set(s.ui.heading,c"setStringValue:",ns(h))
+    let n = s.rows.len()
+    let help = if s.mode == 13 && s.query == "" {
+        if s.root == "" { "Abre una carpeta para indexarla." } else if s.paths.len() == 1 {"1 archivo    ·    ⌘R Actualizar"} else { "${s.paths.len()} archivos    ·    ⌘R Actualizar" }
+    } else if s.mode == 25 {
+        if s.author == "" {"Sin tareas de edición terminadas"}
+        else if s.changes.partial {"$n en la lista · revisión parcial"}
+        else {"$n durante la última edición"}
+    } else if s.mode == 15 && !submitted { "Pulsa Intro para buscar" }
+    else if s.mode == 16 { "Líneas 1 a ${s.offsets.len()}" }
+    else if s.mode == 10 && s.query == "" { "Búsqueda literal con mayúsculas" }
+    else if n == 0 { "Sin resultados" }
+    else if n == 1 { "1 resultado" } else { "$n resultados" }
+    set(s.ui.info,c"setStringValue:",ns(help))
+    draw_rows(s)
+}
+fn mode(mut s: State, kind: u64) needs { Mac, std.sys.Fs } {
+    s.mode = kind
+    s.side_on = true
+    wide(mut s,true)
+    nav_controls(s.ui,kind)
+    s.query = if kind == 10 {s.needle.clone()} else {""}
+    set(s.ui.search,c"setStringValue:",ns(s.query))
+    refresh(mut s)
+    focus(s.ui,s.ui.search)
+    set(s.ui.search,c"selectText:",0)
+}
+

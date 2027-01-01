@@ -1,0 +1,144 @@
+namespace bloodcode
+
+/// Detection only inspects executable file metadata. Never evaluate a user's
+/// shell profile, search the open project, load keys or start an agent here.
+pub struct Provider { name: str, path: str, hint: str }
+
+priv fn cli_path(home: str, candidates: Vec<str>) -> str needs { std.sys.Fs } {
+    for candidate in candidates {
+        let absolute = candidate.starts_with("/")
+        if !absolute && (!home.starts_with("/") || home == "/" ||
+            home.contains("/../") || home.ends_with("/..") || home.contains("\0")) { continue }
+        let path = if absolute { candidate.clone() } else { std.path.join(home, candidate) }
+        // Blood stat does not follow symlinks. Resolve Homebrew/Claude links
+        // first and reject targets outside known installation directories.
+        let resolved = try { std.path.resolve(path)? } catch { std.sys.IoError { .. } => continue }
+        if !resolved.starts_with("/Applications/") && !resolved.starts_with("/opt/homebrew/") &&
+            !resolved.starts_with("/usr/local/") && !resolved.starts_with("$home/.local/") &&
+            !resolved.starts_with("$home/.opencode/") && !resolved.starts_with("$home/.antigravity/") &&
+            !resolved.starts_with("$home/.npm-global/") && !resolved.starts_with("$home/.bun/") { continue }
+        let info = try { std.sys.Fs.stat(resolved)? } catch { std.sys.IoError { .. } => continue }
+        if info.kind is .File && (info.mode & 0o111u16) != 0u16 && (info.mode & 0o002u16) == 0u16 {
+            return path
+        }
+    }
+    ""
+}
+
+pub fn providers(home: str) -> Vec<Provider> needs { std.sys.Fs } {
+    let claude = cli_path(home, [
+        ".local/bin/claude", "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
+        ".npm-global/bin/claude", ".bun/bin/claude", "/Applications/Claude.app/Contents/Resources/claude",
+    ])
+    let opencode = cli_path(home, [
+        ".opencode/bin/opencode", ".local/bin/opencode", "/opt/homebrew/bin/opencode",
+        "/usr/local/bin/opencode", ".npm-global/bin/opencode", ".bun/bin/opencode",
+    ])
+    let agy = cli_path(home, [
+        ".local/bin/agy", ".antigravity/bin/agy", "/opt/homebrew/bin/agy",
+        "/usr/local/bin/agy", ".antigravity/antigravity",
+    ])
+    let codex = cli_path(home, [
+        ".local/bin/codex", "/opt/homebrew/bin/codex", "/usr/local/bin/codex",
+        ".npm-global/bin/codex", ".bun/bin/codex", "/Applications/Codex.app/Contents/Resources/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+        "/Applications/ChatGPT.app/Contents/Resources/codex",
+    ])
+    [
+        Provider { name: "Claude Code", path: claude, hint: "sonnet · opus" },
+        Provider { name: "OpenCode", path: opencode, hint: "proveedor/modelo" },
+        Provider { name: "Antigravity", path: agy, hint: "ID de agy models" },
+        Provider { name: "Codex", path: codex, hint: "ID del modelo de Codex" },
+    ]
+}
+
+// These policies affect this invocation only. External MCP servers, plugins
+// and CLI-specific settings are not covered by a universal process sandbox.
+priv const AGY_REVIEW: str = r#"{"toolPermission":"request-review","allowNonWorkspaceAccess":false,"permissions":{"deny":["write_file(*)","command(*)","mcp(*)","read_url(*)","execute_url(*)","download_url(*)"]}}"#
+priv const AGY_EDIT: str = r#"{"toolPermission":"request-review","allowNonWorkspaceAccess":false,"permissions":{"deny":["command(*)"]}}"#
+
+/// A vector for direct process execution, without the executable or a shell.
+/// Model defaults belong to the provider. Keep the prompt one argument and
+/// separate option-like text from CLI options. An invalid ID returns no argv.
+pub fn arguments(id: u64, prompt: str, model: str, config: str, edit: bool) -> Vec<str> {
+    if id > 3 || prompt.contains("\0") || model.contains("\0") { return Vec.new<str>() }
+    let args = Vec.new<str>()
+    if id == 0 {
+        args = ["--print", "--output-format", "text", "--no-session-persistence",
+                "--restricted", "--disable-slash-commands", "--strict-mcp-config",
+                "--permission-mode", if edit { "acceptEdits" } else { "plan" },
+                "--tools", if edit { "Read,Glob,Grep,Edit,Write" } else { "Read,Glob,Grep" }]
+        if config.starts_with("/") && !config.contains("\0") {
+            args.push("--mcp-config")
+            args.push(config.clone())
+        }
+    } else if id == 1 {
+        // Both the v1 and v2 run parsers accept this subset. Plan mode alone
+        // isn't a shell sandbox. The caller can add OpenCode permission rules.
+        args = ["run", "--agent", if edit { "build" } else { "plan" }]
+    } else if id == 2 {
+        args = ["--mode", if edit { "accept-edits" } else { "plan" }, "--sandbox",
+                "--print-timeout", "5m", "--disable-slash-commands", "--settings",
+                if edit { AGY_EDIT } else { AGY_REVIEW }]
+    } else {
+        args = ["exec", "--sandbox", if edit { "workspace-write" } else { "read-only" },
+                "--ephemeral", "--skip-git-repo-check", "--color", "never"]
+    }
+    let target = model.trim()
+    if !target.is_empty() && !target.starts_with("-") {
+        args.push("--model")
+        args.push(move target)
+    }
+    if id == 2 { args.push("-p") }
+    else { args.push("--") }
+    args.push(prompt.clone())
+    args
+}
+
+test "providers keep stable IDs and ignore unavailable programs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/user/.local/bin/codex")?
+        std.sys.write_text("/user/.local/bin/claude", "not executable")?
+        let found = providers("/user")
+        assert found.len() == 4
+        assert found[0].name == "Claude Code"
+        assert found[1].name == "OpenCode"
+        assert found[2].name == "Antigravity"
+        assert found[3].name == "Codex"
+        for item in found { assert item.path.is_empty() }
+    }
+}
+
+test "providers pass prompts literally without granting extra permissions" {
+    let prompt = "--auto 'quoted' | literal\nsecond line"
+    for id in 0..4u64 {
+        let args = arguments(id, prompt, "", "", false)
+        assert args[args.len() - 1] == prompt
+        assert args[args.len() - 2] == if id == 2 { "-p" } else { "--" }
+        assert !args.contains("--model")
+        assert !args.contains("--auto")
+        assert !args.contains("acceptEdits")
+        assert !args.contains("accept-edits")
+        assert !args.contains("workspace-write")
+        assert !args.contains("build")
+    }
+    assert arguments(4, "hi", "", "", false).is_empty()
+    assert arguments(1, "hi\0", "", "", false).is_empty()
+}
+
+test "providers apply only explicit provider-specific options" {
+    let path = "/tmp/MCP local/config.json"
+    let a = arguments(0, "hi", "sonnet", path, false)
+    assert a.contains("--strict-mcp-config") && a.contains("--mcp-config")
+    assert a.contains(path) && a.contains("sonnet") && a.contains("Read,Glob,Grep")
+    assert !arguments(0, "hi", "", "relative.json", false).contains("--mcp-config")
+    assert !arguments(1, "hi", "--auto", path, false).contains("--auto")
+    assert arguments(1, "hi", "org/model", path, false).contains("plan")
+    assert arguments(2, "hi", "", path, false).contains(AGY_REVIEW)
+    assert arguments(3, "hi", "", path, false).contains("read-only")
+    assert arguments(0, "hi", "", "", true).contains("Read,Glob,Grep,Edit,Write")
+    assert arguments(1, "hi", "", "", true).contains("build")
+    assert arguments(2, "hi", "", "", true).contains("accept-edits")
+    assert arguments(3, "hi", "", "", true).contains("workspace-write")
+}

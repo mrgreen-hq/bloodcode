@@ -1,0 +1,220 @@
+namespace bloodcode
+
+// The index holds only relative paths. Directory kinds come from the listing,
+// so walking doesn't need to stat each file or traverse symbolic links.
+priv fn index_skip(name: str) -> bool {
+    name.starts_with(".") || name == "node_modules" || name == "target" ||
+    name == "build" || name == "dist" || name == "vendor" || name == "venv" ||
+    name == "__pycache__" || name == "DerivedData" || name == "Pods" ||
+    name.ends_with(".app") || name.ends_with(".framework") ||
+    name.ends_with(".xcarchive") || name.ends_with(".dSYM")
+}
+
+priv fn index_walk(root: str, rel: str, depth: u64, mut budget: u64, mut folders: u64, mut paths: Vec<str>) needs { std.sys.Fs } {
+    folders -= 1
+    let entries = std.sys.Fs.list(std.path.join(root, rel)) ?? Vec.new<std.sys.DirEntry>()
+    for entry in entries {
+        if paths.len() >= 50000 || budget == 0 { break }
+        budget -= 1
+        let name = entry.name
+        if entry.hidden || name == ".DS_Store" || name.contains("\r") || name.contains("\n") { continue }
+        if entry.kind is .File {
+            paths.push(std.path.join(rel, name))
+        } else if entry.kind is .Dir && folders > 0 && depth < 32 && !index_skip(name) {
+            index_walk(root, std.path.join(rel, name), depth + 1, mut budget, mut folders, mut paths)
+        }
+    }
+}
+
+/// Snapshot of up to 50,000 files. Limit synchronous listing to 4,096 folders,
+/// 100,000 directory entries and 32 nested levels. Skip unreadable folders.
+pub fn files(root: str) -> Vec<str> needs { std.sys.Fs } {
+    let paths = Vec.new<str>()
+    let budget = 100000u64
+    let folders = 4096u64
+    if !root.is_empty() { index_walk(root, "", 0, mut budget, mut folders, mut paths) }
+    paths.sort()
+    paths
+}
+
+@derive(Copy, Eq, Ord)
+priv struct IndexHit { penalty: i64, position: u64 }
+
+// No per-path allocations. Match folded Unicode scalars, preserving the
+// original spellings on disk. A lower penalty wins.
+priv fn index_score(path: str, start: u64, needle: Vec<u32>) -> Option<i64> {
+    let pos = start
+    let matched = 0u64
+    let gap = 0i64
+    let penalty = std.num.min(path.len() - start, 96u64).to_i64()
+    let boundary = true
+    let prefix = true
+    let previous_lower = false
+    while pos < path.len() {
+        let raw = path.byte(pos)
+        let code: u32 = if raw < 128 {
+            pos += 1
+            std.text.ascii_lower(raw).to_u32()
+        } else {
+            let d = std.text.decode_char(path, pos)
+            pos += d.len
+            std.text.fold_char(d.c)
+        }
+        if code == needle[matched] {
+            if gap == 0 {
+                penalty -= if matched == 0 { 100 } else { 14 }
+            } else {
+                prefix = false
+                penalty += std.num.min(gap, 32i64)
+            }
+            if boundary || (previous_lower && std.text.is_ascii_upper(raw)) { penalty -= 32 }
+            matched += 1
+            if matched == needle.len() {
+                if prefix {
+                    if pos == path.len() { penalty -= 240 }
+                    else if path.byte(pos) == 46 { penalty -= 140 }
+                }
+                return .Some(penalty)
+            }
+            gap = 0
+        } else { gap += 1 }
+        previous_lower = std.text.is_ascii_lower(raw)
+        boundary = code == 32 || code == 45 || code == 46 || code == 47 || code == 95
+    }
+    .None
+}
+
+priv fn index_match(path: str, needle: Vec<u32>, full: bool) -> Option<i64> {
+    if !full {
+        let start = match std.bytes.rfind_byte(path, 47u8) {
+            .Some(i) => i + 1,
+            .None => 0u64,
+        }
+        if index_score(path, start, needle) is .Some(score) {
+            return .Some(score - 300 + std.num.min(start, 64u64).to_i64())
+        }
+        if start == 0 { return .None }
+    }
+    index_score(path, 0, needle)
+}
+
+/// Rank by basename, stem, word boundaries and contiguous runs. Only the
+/// strongest k hits survive the scan. Ties preserve input order.
+pub fn fuzzy(paths: Vec<str>, query: str, limit: u64) -> Vec<str> {
+    let k = std.num.min(paths.len(), limit)
+    if k == 0 { return Vec.new<str>() }
+    let q = std.text.trim_view(query)
+    if q.is_empty() { return paths.slice(0, k) }
+    let needle = Vec.new<u32>()
+    for c in q.chars() {
+        let scalar: u32 = std.text.fold_char(c)
+        needle.push(scalar)
+    }
+    let full = q.contains("/")
+    let best = std.BinaryHeap.with_capacity<IndexHit>(k)
+    for i in 0..paths.len() {
+        let .Some(score) = index_match(paths[i], needle, full) else { continue }
+        let hit = IndexHit { penalty: score, position: i }
+        if best.len() < k {
+            best.push(hit)
+        } else if best.peek_cloned() is .Some(worst) {
+            if hit < worst { let _ = best.replace_top(hit) }
+        }
+    }
+    let out = Vec.with_capacity<str>(best.len())
+    for hit in std.BinaryHeap.into_sorted_vec(move best) { out.push(paths[hit.position].clone()) }
+    out
+}
+
+priv fn index_declaration(line: str) -> bool {
+    if line.starts_with("#") {
+        let n = 1u64
+        while n < line.len() && line.byte(n) == 35 { n += 1 }
+        return n <= 6 && n < line.len() && line.byte(n) == 32
+    }
+    let at = 0u64
+    for _ in 0..12u64 {
+        let start = at
+        while at < line.len() && !std.text.is_ascii_space(line.byte(at)) { at += 1 }
+        let word = line[start..at]
+        while at < line.len() && std.text.is_ascii_space(line.byte(at)) { at += 1 }
+        if at == line.len() { return false }
+        match word {
+            "fn" | "func" | "fun" | "function" | "function*" | "def" | "class" |
+            "struct" | "enum" | "protocol" | "extension" | "interface" | "trait" |
+            "impl" | "mod" | "type" | "actor" | "typealias" | "namespace" | "record" |
+            "union" | "macro_rules!" | "service" | "layer" | "test" => return true,
+            "pub" | "priv" | "export" | "default" | "async" | "final" | "public" |
+            "private" | "protected" | "static" | "abstract" | "open" | "internal" |
+            "fileprivate" | "unsafe" | "override" | "mutating" | "sealed" | "declare" |
+            "nonisolated" | "indirect" | "inline" | "extern" | "virtual" => (),
+            "var" | "let" | "const" if line.contains("=>") || line.contains("= function") => return true,
+            "const" => (),
+            _ if word.starts_with("pub(") || word.starts_with("@") => (),
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// A lexical outline. Look at each line once without building an intermediate
+/// list of lines. Cap declaration width at a UTF-8 boundary for minified input.
+pub fn symbols(text: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    let start = 0u64
+    let number = 1u64
+    while start < text.len() {
+        let end = std.bytes.find_byte(text, start, text.len(), 10u8)
+        let line = std.text.trim_view(text[start..end])
+        let width = line.floor_char_boundary(std.num.min(line.len(), 640u64))
+        let head: view str = line[0..width]
+        if !head.is_empty() && index_declaration(head) {
+            let desc = head.to_owned().replace("\t", " ").replace("\r", " ")
+            out.push("$number $desc")
+        }
+        number += 1
+        start = end + 1
+    }
+    out
+}
+
+test "index prunes build products and ignores links" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/src")?
+        std.sys.Fs.make_dir_all("/work/node_modules/foo")?
+        std.sys.Fs.make_dir_all("/work/.git")?
+        std.sys.write_text("/work/src/main.blood", "")?
+        std.sys.write_text("/work/a.txt", "")?
+        std.sys.write_text("/work/node_modules/foo/index.js", "")?
+        std.sys.write_text("/work/.git/HEAD", "")?
+        std.sys.Fs.symlink("/work", "/work/src/loop")?
+        assert files("/work") == ["a.txt", "src/main.blood"]
+        assert files("/no-such-directory").is_empty()
+    }
+}
+
+test "index prefers basename and handles empty and bounded results" {
+    let paths: Vec<str> = ["main/run.rs", "mainframe.js", "src/main.blood", "tests/main.js", "α/leaf.swift"]
+    assert fuzzy(paths, "main", 2) == ["tests/main.js", "src/main.blood"]
+    assert fuzzy(paths, "mnbld", 1) == ["src/main.blood"]
+    assert fuzzy(paths, "  ", 1) == ["main/run.rs"]
+    assert fuzzy(paths, "main", 0).is_empty()
+    assert fuzzy(paths, "ts/m", 1) == ["tests/main.js"]
+    assert fuzzy(paths, "missing", 4).is_empty()
+}
+
+test "index folds non-ASCII characters without altering names" {
+    let paths: Vec<str> = ["src/Árbol.blood", "ui/Κόσμος.swift", "解析/配置.rs"]
+    assert fuzzy(paths, "árb", 3) == ["src/Árbol.blood"]
+    assert fuzzy(paths, "κόσ", 3) == ["ui/Κόσμος.swift"]
+    assert fuzzy(paths, "配", 3) == ["解析/配置.rs"]
+}
+
+test "index recognizes declarations and line numbers across languages" {
+    let code = "\r\n  pub fn hello() { \r\n}\n// class ignored\npriv struct Tab {}\npublic final class A {}\ndef run():\nexport const run = () => 4\n# Notes\n  pub(crate) async fn run() {}"
+    assert symbols(code) == [
+        "2 pub fn hello() {", "5 priv struct Tab {}", "6 public final class A {}",
+        "7 def run():", "8 export const run = () => 4", "9 # Notes", "10 pub(crate) async fn run() {}",
+    ]
+    assert symbols("").is_empty()
+}

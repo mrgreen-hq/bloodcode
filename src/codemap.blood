@@ -1,0 +1,549 @@
+namespace bloodcode
+
+/// A directed edge points from the calling/importing file to a local dependency.
+/// File indices are zero-based. line is a one-based line in the calling file.
+pub struct CodeEdge { src: u64, dst: u64, line: u64, reason: str }
+pub struct CodeMap { paths: Vec<str> = [], edges: Vec<CodeEdge> = [], partial: bool = false }
+
+priv const CM_FILES: u64 = 160
+priv const CM_BYTES: u64 = 3145728
+priv const CM_EDGES: u64 = 1024
+priv const CM_NONE: u64 = 999
+
+priv struct CmInput {
+    paths: Vec<str> = [],
+    texts: Vec<str> = [],
+    languages: Vec<u64> = [],
+    ids: Map<str,u64> = Map.new<str,u64>(),
+    left: u64 = CM_BYTES,
+    probes: u64 = 0,
+    partial: bool = false,
+}
+
+priv struct CmLinks {
+    edges: Vec<CodeEdge> = [],
+    pairs: Set<u64> = Set.new<u64>(),
+    partial: bool = false,
+}
+
+priv fn cm_edge(mut links: CmLinks, src: u64, dst: u64, line: u64, reason: str) {
+    if src == dst || dst >= CM_FILES { return }
+    if !links.pairs.insert(src * CM_FILES + dst) { return }
+    if links.edges.len() >= CM_EDGES { links.partial = true; return }
+    let end = reason.floor_char_boundary(std.num.min(96u64, reason.len()))
+    let brief = reason[0..end].clone().replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    links.edges.push(CodeEdge { src, dst, line, reason: brief })
+}
+
+priv fn cm_language(path: str) -> u64 {
+    let ext = std.path.extension(path) ?? ""
+    match ext {
+        "blood" => 1,
+        "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "mts" | "cts" => 2,
+        "py" => 3,
+        "rs" => 4,
+        _ => 0,
+    }
+}
+
+// Validate the supplied index again, including intermediate directories, and
+// never follow imports to disk. An empty focused buffer is significant.
+priv fn cm_add(mut input: CmInput, root: str, rel: str, live: bool, buffer: str) needs { std.sys.Fs } {
+    let lang = cm_language(rel)
+    if lang == 0 || input.ids.contains(rel) { return }
+    let name = std.path.file_name(rel) ?? ""
+    if !live && (name == "package.blood" || name == "workspace.blood" || name.starts_with("test_") ||
+        name.contains("_test.") || name.contains("_tests.") || name.contains(".test.") ||
+        name.contains(".spec.") || name.ends_with(".d.ts") || name.contains(".min.") ||
+        rel.starts_with("tests/") || rel.contains("/tests/") || rel.contains("__tests__/")) { return }
+    if rel.len() > 1024 || input.paths.len() >= CM_FILES || input.probes >= 480 {
+        input.partial = true
+        return
+    }
+    input.probes += 1
+    if !change_path(root, rel) { return }
+    let path = std.path.join(root, rel)
+    let st = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => { input.partial = true; return } }
+    if !(st.kind is .File) { return }
+    let amount = if live { buffer.len() } else { st.len }
+    if amount > input.left { input.partial = true; return }
+    input.left -= amount
+    let text = if live { buffer.clone() } else {
+        let .Some(value) = change_read(path, amount) else { input.partial = true; return }
+        value
+    }
+    input.ids.insert(rel.clone(), input.paths.len())
+    input.paths.push(rel.clone())
+    input.texts.push(move text)
+    input.languages.push(lang)
+}
+
+// Preserve byte spans, not token strings. kind 1 = identifier, 2 = literal,
+// 0 = punctuation. Quoted bodies can only be consumed by import parsing.
+@derive(Copy)
+priv struct CmToken { start: u64, stop: u64, line: u64, kind: u64 }
+
+priv fn cm_tokens(text: str, lang: u64, mut partial: bool, mut tokens: Vec<CmToken>) {
+    tokens.clear()
+    let p = 0u64
+    let line = 1u64
+    let raw: [u8] = text
+    let skip_test = false
+    let nesting = 0u64
+    while p < text.len() {
+        if tokens.len() >= 65536 { partial = true; break }
+        let ch = raw[p]
+        if ch <= 32 {
+            if ch == 10 { line += 1 }
+            p += 1
+            continue
+        }
+        let start = p
+        let next = if p + 1 < text.len() { raw[p+1] } else { 0u8 }
+        let kind = 0u64
+        let comment = false
+        if (lang == 3 && ch == '#') || (lang != 3 && ch == '/' && next == '/') {
+            p = std.bytes.find_byte(raw, p, text.len(), 10u8)
+            continue
+        } else if lang != 3 && ch == '/' && next == '*' {
+            p = lex_comment_end(text, p)
+            comment = true
+        } else if ch == 'r' && next == '#' && p+2 < text.len() && raw[p+2] == '"' {
+            p = lex_string_end(text, p+2, true)
+            kind = 2
+        } else if lang == 4 && ch == 39 && next < 128 && lex_letter(next) && (p+2 >= text.len() || raw[p+2] != 39) {
+            p = lex_word_end(text, p+1)
+            kind = 1
+        } else if ch == 39 || ch == 34 || ch == 96 {
+            p = lex_string_end(text, p, false)
+            kind = 2
+        } else if lex_letter(ch) || lex_digit(ch) {
+            p = lex_word_end(text, p)
+            kind = 1
+            if lang == 1 && text[start..p] == "test" {
+                let t = p
+                while t < text.len() && raw[t] <= 32 { t += 1 }
+                if t < text.len() && raw[t] == 34 { skip_test = true }
+            }
+        } else {
+            if lang == 4 && ch == '#' && (text.matches_at(p, "#[cfg(test)]") || text.matches_at(p, "#[test]")) {
+                skip_test = true
+            }
+            p += 1
+        }
+        if skip_test {
+            if kind == 0 && !comment {
+                if ch == '{' { nesting += 1 }
+                else if ch == '}' && nesting > 0 {
+                    nesting -= 1
+                    if nesting == 0 { skip_test = false }
+                } else if ch == ';' && nesting == 0 { skip_test = false }
+            }
+        } else if !comment {
+            tokens.push(CmToken { start, stop: p, line, kind })
+        }
+        if comment || kind == 2 { line += std.bytes.count_byte(raw[start..p], 10u8) }
+    }
+}
+
+priv fn cm_token(text: str, ts: Vec<CmToken>, i: u64) -> view str from { text } {
+    if i >= ts.len() || ts[i].kind == 2 { return text[0..0] }
+    text[ts[i].start..ts[i].stop]
+}
+
+priv fn cm_ident(ts: Vec<CmToken>, i: u64) -> bool {
+    i < ts.len() && ts[i].kind == 1 && ts[i].stop - ts[i].start <= 160
+}
+
+priv fn cm_call(text: str, ts: Vec<CmToken>, pos: u64) -> bool {
+    if cm_token(text, ts, pos) == "(" { return true }
+    if cm_token(text, ts, pos) != "<" { return false }
+    let depth = 0u64
+    for k in pos..std.num.min(pos + 32, ts.len()) {
+        let part = cm_token(text, ts, k)
+        if part == "<" { depth += 1 }
+        else if part == ">" {
+            depth -= 1
+            if depth == 0 { return cm_token(text, ts, k + 1) == "(" }
+        } else if part == "{" || part == ";" { return false }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct CmOwner { id: u64, local: bool }
+
+// Symbol keys carry their actual namespace. Duplicates in separate files are
+// ambiguous and deliberately left unlinked. Most Blood calls need no imports.
+priv fn cm_blood(text: str, ts: Vec<CmToken>, src: u64, definitions: bool,
+                 mut owners: Map<str,CmOwner>, mut links: CmLinks) {
+    let scope = ""
+    let depth = 0u64
+    for i in 0..ts.len() {
+        if links.edges.len() >= CM_EDGES { links.partial = true; break }
+        let word = cm_token(text, ts, i)
+        if word == "{" { depth += 1; continue }
+        if word == "}" { if depth > 0 { depth -= 1 }; continue }
+        if !cm_ident(ts, i) { continue }
+        if depth == 0 && word == "namespace" && cm_ident(ts, i + 1) {
+            let j = i + 1
+            let first = ts[j].start
+            while cm_token(text, ts, j+1) == "." && cm_ident(ts, j+2) && ts[j+2].stop - first <= 160 {
+                j += 2
+            }
+            scope = text[first..ts[j].stop].clone()
+            continue
+        }
+        if definitions {
+            if depth != 0 || word != "fn" || !cm_ident(ts, i+1) { continue }
+            if cm_token(text, ts, i+2) == "." { continue }
+            if owners.len() >= 20000 { links.partial = true; break }
+            let name = cm_token(text, ts, i+1)
+            let key = "$scope.$name"
+            let local = i > 0 && cm_token(text, ts, i-1) == "priv"
+            let id = if owners.lookup(key) is .Some(other) && other.id != src { CM_NONE } else { src }
+            owners.insert(move key, CmOwner { id, local })
+            continue
+        }
+        if depth == 0 || !cm_call(text, ts, i+1) { continue }
+        if i > 0 && cm_token(text, ts, i-1) == "fn" { continue }
+        let left = i
+        while left >= 2 && cm_token(text, ts, left-1) == "." && cm_ident(ts, left-2) &&
+              ts[i].stop - ts[left-2].start <= 256 { left -= 2 }
+        if left > 0 && cm_token(text, ts, left-1) == "." { continue }
+        let key = if left == i { "$scope.$word" } else { text[ts[left].start..ts[i].stop].clone() }
+        let .Some(owner) = owners.lookup(key) else { continue }
+        if left != i && owner.local { continue }
+        cm_edge(mut links, src, owner.id, ts[i].line, "$word()")
+    }
+}
+
+priv fn cm_base(path: str) -> str { std.path.parent(path) ?? "" }
+
+// All resolution is confined to the already validated local node set.
+priv fn cm_js_target(ids: Map<str,u64>, parent: str, spec: str) -> u64 {
+    if spec != "." && spec != ".." && !spec.starts_with("./") && !spec.starts_with("../") { return CM_NONE }
+    let path = std.path.normalize(std.path.join(parent, spec))
+    if ids.lookup(path) is .Some(found) { return found }
+    if path.ends_with(".js") || path.ends_with(".jsx") {
+        for ext in ["ts","tsx"] {
+            let alternate = std.path.with_extension(path, ext) ?? ""
+            if ids.lookup(alternate) is .Some(found) { return found }
+        }
+    }
+    for ext in [".ts",".tsx",".js",".jsx",".mjs",".cjs",".mts",".cts"] {
+        if ids.lookup("$path$ext") is .Some(found) { return found }
+        let index_path = if path == "." { "index$ext" } else { "$path/index$ext" }
+        if ids.lookup(index_path) is .Some(found) { return found }
+    }
+    CM_NONE
+}
+
+priv fn cm_js(paths: CmInput, src: u64, ts: Vec<CmToken>, mut links: CmLinks) {
+    let text = paths.texts[src]
+    let parent = cm_base(paths.paths[src])
+    for i in 0..ts.len() {
+        let word = cm_token(text, ts, i)
+        if word != "import" && word != "export" && word != "require" { continue }
+        if i > 0 && cm_token(text, ts, i-1) == "." { continue }
+        let j = i + 1
+        if j >= ts.len() { break }
+        if cm_token(text, ts, j) == "(" {
+            if cm_token(text, ts, j+2) != ")" { continue }
+            j += 1
+        } else if word == "require" { continue }
+        else if ts[j].kind != 2 {
+            let stop = std.num.min(ts.len(), i + 128)
+            while j < stop {
+                let token = cm_token(text, ts, j)
+                if token == "from" || token == ";" || token == "export" || token == "import" { break }
+                j += 1
+            }
+            if cm_token(text, ts, j) != "from" { continue }
+            j += 1
+        }
+        if j >= ts.len() || ts[j].kind != 2 { continue }
+        let start = ts[j].start
+        let end = ts[j].stop
+        if end - start < 3 || end - start > 512 || text.byte(start) != text.byte(end-1) { continue }
+        let spec: view str = text[start+1..end-1]
+        let dst = cm_js_target(paths.ids, parent, spec)
+        cm_edge(mut links, src, dst, ts[i].line, "$word $spec")
+    }
+}
+
+priv fn cm_py_target(ids: Map<str,u64>, module: str, parent: str, relative: bool) -> u64 {
+    let path = if relative { std.path.join(parent, module) } else { module.clone() }
+    for base in [path.clone(), "src/$path", std.path.join(parent, module)] {
+        if ids.lookup("$base.py") is .Some(found) { return found }
+        if ids.lookup("$base/__init__.py") is .Some(found) { return found }
+        if relative { break }
+    }
+    CM_NONE
+}
+
+priv fn cm_python(paths: CmInput, src: u64, ts: Vec<CmToken>, mut links: CmLinks) {
+    let text = paths.texts[src]
+    let i = 0u64
+    while i < ts.len() {
+        let here = i
+        i += 1
+        let head = cm_token(text, ts, here)
+        if head != "import" && head != "from" { continue }
+        let line = ts[here].line
+        let parent = cm_base(paths.paths[src])
+        let relative = false
+        let prefix = ""
+        if head == "from" {
+            while cm_token(text, ts, i) == "." {
+                if relative { parent = cm_base(parent) }
+                relative = true
+                i += 1
+            }
+            while cm_ident(ts, i) && cm_token(text, ts, i) != "import" && prefix.len() <= 256 {
+                if !prefix.is_empty() { prefix.push("/") }
+                prefix.push(cm_token(text, ts, i))
+                i += 1
+                if cm_token(text, ts, i) != "." { break }
+                i += 1
+            }
+            if cm_token(text, ts, i) != "import" { continue }
+            i += 1
+        }
+        let grouped = cm_token(text, ts, i) == "("
+        if grouped { i += 1 }
+        let stop = std.num.min(i + 128, ts.len())
+        while i < stop && (grouped || ts[i].line == line) {
+            if !cm_ident(ts, i) && cm_token(text, ts, i) != "*" { break }
+            let module = std.path.join(prefix, cm_token(text, ts, i).to_owned())
+            i += 1
+            while cm_token(text, ts, i) == "." && cm_ident(ts, i+1) && module.len() <= 256 {
+                module.push("/")
+                module.push(cm_token(text, ts, i+1))
+                i += 2
+            }
+            let dst = cm_py_target(paths.ids, module, parent, relative)
+            if dst == CM_NONE && !prefix.is_empty() {
+                dst = cm_py_target(paths.ids, prefix, parent, relative)
+            }
+            if dst != CM_NONE {
+                let name = module.replace("/", ".")
+                cm_edge(mut links, src, dst, line, "import $name")
+            }
+            if cm_token(text, ts, i) == "as" && cm_ident(ts, i+1) { i += 2 }
+            if cm_token(text, ts, i) != "," { break }
+            i += 1
+        }
+    }
+}
+
+priv fn cm_rs_target(ids: Map<str,u64>, base: str) -> u64 {
+    if ids.lookup("$base.rs") is .Some(found) { return found }
+    ids.get("$base/mod.rs") ?? CM_NONE
+}
+
+priv fn cm_rust(paths: CmInput, src: u64, ts: Vec<CmToken>, mut links: CmLinks) {
+    let text = paths.texts[src]
+    let source = paths.paths[src]
+    let parent = cm_base(source)
+    let crate_root = if source.starts_with("src/") { "src" }
+        else if (std.text.rfind(source, "/src/") ?? source.len()) < source.len() {
+            let pos = std.text.rfind(source, "/src/") ?? 0u64
+            source[0..pos+4].clone()
+        } else { parent.clone() }
+    let name = std.path.file_name(source) ?? ""
+    let current = if name == "main.rs" || name == "lib.rs" || name == "mod.rs" {
+        parent.clone()
+    } else { source[0..source.len()-3].clone() }
+    for i in 0..ts.len() {
+        let word = cm_token(text, ts, i)
+        if !cm_ident(ts, i+1) { continue }
+        if word == "mod" && cm_token(text, ts, i+2) == ";" {
+            let part = cm_token(text, ts, i+1)
+            let target = std.path.join(current, part.to_owned())
+            cm_edge(mut links, src, cm_rs_target(paths.ids, target), ts[i].line, "mod $part")
+        } else if word == "use" {
+            let base = crate_root.clone()
+            let dst = CM_NONE
+            let j = i+1
+            let label = ""
+            while cm_ident(ts, j) && j < i + 72 && label.len() < 240 {
+                let part = cm_token(text, ts, j)
+                if !label.is_empty() { label.push("::") }
+                label.push(part)
+                if part == "crate" { base = crate_root.clone() }
+                else if part == "self" { base = current.clone() }
+                else if part == "super" { base = if j == i+1 { cm_base(current) } else { cm_base(base) } }
+                else {
+                    base = std.path.join(base, part.to_owned())
+                    let candidate = cm_rs_target(paths.ids, base)
+                    if candidate != CM_NONE { dst = candidate }
+                }
+                if cm_token(text, ts, j+1) != ":" || cm_token(text, ts, j+2) != ":" { break }
+                j += 3
+            }
+            cm_edge(mut links, src, dst, ts[i].line, "use $label")
+            // Direct members of a grouped use such as use crate::{foo, bar}.
+            // Nested trees are deliberately left to a real language server.
+            if cm_token(text, ts, j) == "{" {
+                let end = std.num.min(j + 128, ts.len())
+                j += 1
+                while j < end && cm_ident(ts, j) {
+                    let part = cm_token(text, ts, j)
+                    let target = std.path.join(base, part.to_owned())
+                    cm_edge(mut links, src, cm_rs_target(paths.ids, target), ts[i].line, "use $label::$part")
+                    j += 1
+                    if cm_token(text, ts, j) == "as" && cm_ident(ts, j+1) { j += 2 }
+                    if cm_token(text, ts, j) != "," { break }
+                    j += 1
+                }
+            }
+        }
+    }
+}
+
+/// Build an on-demand local graph. The live node, if any, is first so it is
+/// retained even when the project exceeds the file limit. No tools are run.
+pub fn code_map(root: str, paths: Vec<str>, focus: str, buffer: str) -> CodeMap needs { std.sys.Fs } {
+    if root.is_empty() || root.contains("\0") { return CodeMap {} }
+    let folder = try { std.sys.Fs.lstat(root)? } catch { std.sys.IoError { .. } => return CodeMap { partial: true } }
+    if !(folder.kind is .Dir) { return CodeMap { partial: true } }
+    let inputs = CmInput { partial: paths.len() >= 50000 }
+    if !focus.is_empty() { cm_add(mut inputs, root, focus, true, buffer) }
+    for i in 0..std.num.min(paths.len(), 50000u64) {
+        let path = paths[i]
+        if path == focus { continue }
+        if inputs.probes >= 480 { inputs.partial = true; break }
+        cm_add(mut inputs, root, path, false, "")
+        if inputs.paths.len() >= CM_FILES && inputs.partial { break }
+    }
+    let links = CmLinks { partial: inputs.partial }
+    let owners = Map.new<str,CmOwner>()
+    // Reuse one token buffer across both passes and all files.
+    let tokens = Vec.new<CmToken>()
+    for i in 0..inputs.paths.len() {
+        if inputs.languages[i] != 1 { continue }
+        cm_tokens(inputs.texts[i], 1, mut links.partial, mut tokens)
+        cm_blood(inputs.texts[i], tokens, i, true, mut owners, mut links)
+    }
+    for i in 0..inputs.paths.len() {
+        if links.edges.len() >= CM_EDGES { links.partial = true; break }
+        let lang = inputs.languages[i]
+        cm_tokens(inputs.texts[i], lang, mut links.partial, mut tokens)
+        if lang == 1 { cm_blood(inputs.texts[i], tokens, i, false, mut owners, mut links) }
+        else if lang == 2 { cm_js(inputs, i, tokens, mut links) }
+        else if lang == 3 { cm_python(inputs, i, tokens, mut links) }
+        else if lang == 4 { cm_rust(inputs, i, tokens, mut links) }
+    }
+    CodeMap { paths: inputs.paths, edges: links.edges, partial: links.partial }
+}
+
+priv fn cm_has(g: CodeMap, src: str, dst: str, line: u64) -> bool {
+    for edge in g.edges {
+        if g.paths[edge.src] == src && g.paths[edge.dst] == dst && edge.line == line { return true }
+    }
+    false
+}
+
+test "codemap resolves Blood across files and namespaces using unsaved text" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/lib.blood", "namespace shell\npriv fn open_file() {}\npub fn second() {}")?
+        std.sys.write_text("/p/other.blood", "namespace util\npub fn place<T>() {}\npriv fn hidden() {}")?
+        std.sys.write_text("/p/ui.blood", "namespace shell\npub fn draw() {}")?
+        std.sys.write_text("/p/stale.blood", "namespace shell\nfn stale() {}")?
+        let live = "namespace shell\npub fn draw() {\n  open_file()\n  second()\n  draw()\n  util.place<u64>()\n  // stale()\n  let v = \"stale()\"\n  /* stale() */\n}\ntest \"inactive\" { stale() }"
+        let g = code_map("/p", files("/p"), "ui.blood", live)
+        assert g.paths[0] == "ui.blood" && !g.partial
+        assert g.edges.len() == 2 && g.edges[0].reason == "open_file()"
+        assert cm_has(g, "ui.blood", "lib.blood", 3)
+        assert cm_has(g, "ui.blood", "other.blood", 6)
+        assert code_map("/p", files("/p"), "ui.blood", "").edges.is_empty()
+    }
+}
+
+test "codemap excludes shadow names, comments, service declarations and test bodies" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/a.blood", "namespace a\nfn dup() {}\npriv fn hidden() {}\nfn bar() {}")?
+        std.sys.write_text("/p/b.blood", "namespace a\npub fn dup() {}")?
+        std.sys.write_text("/p/c.blood", "namespace a\nextern service X { fn bar() }\nfn f() { dup() obj.bar() }\ntest \"no\" { if true { bar() } }")?
+        std.sys.write_text("/p/d.blood", "namespace b\nfn go() { bar() a.hidden() }")?
+        assert code_map("/p", files("/p"), "", "").edges.is_empty()
+    }
+}
+
+test "codemap resolves local JS TS Python and Rust modules without following links" {
+    provide { std.sys.MemFs } {
+        for d in ["/p/src/lib", "/p/pkg", "/p/.private", "/external"] { std.sys.Fs.make_dir_all(d)? }
+        std.sys.write_text("/p/src/start.ts", "import {foo} from './lib'\nconst b = require('../helper.js')\n// import '../bad'\nimport 'external'")?
+        std.sys.write_text("/p/src/lib/index.ts", "")?
+        std.sys.write_text("/p/helper.ts", "")?
+        std.sys.write_text("/p/bad.ts", "")?
+        std.sys.write_text("/p/pkg/a.py", "from .b import f\nimport utils as U\n# import ignored")?
+        std.sys.write_text("/p/pkg/b.py", "")?
+        std.sys.write_text("/p/utils.py", "")?
+        std.sys.write_text("/p/src/main.rs", "mod storage;\nconst C: char = 'ñ'; use crate::net::request;\n#[cfg(test)] mod tests { use crate::ignored::x; }")?
+        std.sys.write_text("/p/src/storage.rs", "")?
+        std.sys.write_text("/p/src/net.rs", "")?
+        std.sys.write_text("/p/src/ignored.rs", "")?
+        std.sys.write_text("/p/.private/key.py", "")?
+        std.sys.write_text("/external/key.py", "")?
+        std.sys.Fs.symlink("/external", "/p/link")?
+        std.sys.Fs.symlink("/external/key.py", "/p/ref.py")?
+        let paths = files("/p")
+        for path in [".private/key.py", "../external/key.py", "link/key.py", "ref.py"] { paths.push(path.clone()) }
+        let g = code_map("/p", paths, "", "")
+        assert g.paths.len() == 11
+        assert g.edges.len() == 6
+        assert cm_has(g, "src/start.ts", "src/lib/index.ts", 1)
+        assert cm_has(g, "src/start.ts", "helper.ts", 2)
+        assert cm_has(g, "pkg/a.py", "pkg/b.py", 1)
+        assert cm_has(g, "pkg/a.py", "utils.py", 2)
+        assert cm_has(g, "src/main.rs", "src/storage.rs", 1)
+        assert cm_has(g, "src/main.rs", "src/net.rs", 2)
+    }
+}
+
+test "codemap prioritizes the focused file and marks bounded projects partial" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        for i in 0..165u64 { std.sys.write_text("/p/i$i.blood", "")? }
+        let g = code_map("/p", files("/p"), "i99.blood", "")
+        assert g.paths.len() == 160 && g.paths[0] == "i99.blood" && g.partial
+    }
+}
+
+test "codemap grouped imports and duplicate module paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/src")?
+        std.sys.write_text("/p/src/main.rs", "use crate::{parser, graph as G};\nmod graph;")?
+        std.sys.write_text("/p/src/parser.rs", "")?
+        std.sys.write_text("/p/src/graph.rs", "")?
+        std.sys.write_text("/p/client.ts", "import './';")?
+        std.sys.write_text("/p/index.ts", "")?
+        let g = code_map("/p", files("/p"), "", "")
+        assert g.edges.len() == 3
+        assert cm_has(g, "src/main.rs", "src/parser.rs", 1)
+        assert cm_has(g, "src/main.rs", "src/graph.rs", 1)
+        assert cm_has(g, "client.ts", "index.ts", 1)
+    }
+}
+
+test "codemap bounds dense directed graphs and oversized live buffers" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        let calls = ""
+        for k in 0..33u64 { calls.push("f$k() ") }
+        for i in 0..33u64 {
+            std.sys.write_text("/p/m$i.blood", "namespace dense\nfn f$i() { $calls }")?
+        }
+        let g = code_map("/p", files("/p"), "", "")
+        assert g.partial && g.edges.len() == 1024
+        for edge in g.edges { assert edge.src != edge.dst && edge.line == 2 }
+        let many = "long"
+        for _ in 0..20u64 { many = "$many$many" }
+        let big = code_map("/p", ["m0.blood"], "m0.blood", many)
+        assert big.partial && big.paths.is_empty()
+    }
+}

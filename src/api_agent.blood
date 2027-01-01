@@ -1,0 +1,169 @@
+namespace bloodcode
+
+// An API job has no command runner. Its optional tools are pure operations
+// on a snapshot of the single document the user chose at confirmation time.
+fn run_http_step(mut h:Hub) needs { Mac,std.sys.Fs } {
+    let cfg = http_config(h.link.kind,h.link.base,h.link.run_model,h.link.key,h.link.prompt)
+    let j = launch_http(cfg)
+    if !j.running {
+        h.lanes[4].log = "No se pudo iniciar la solicitud. Comprueba la conexión y el modelo."
+        h.link.source = ""
+        h.link.prompt = ""
+    } else {
+        h.link.steps+=1
+        let n = h.link.steps
+        h.lanes[4].log = "${h.link.title}  ·  ${h.link.run_model}\n\n${h.link.trace}Solicitud $n en curso…"
+    }
+    h.lanes[4].job = j
+}
+fn api_task(mut s: State, notice: str = "") needs { Mac,std.sys.Fs } {
+    if s.hub.lanes[4].job.running {return}
+    if !s.hub.link.ready {link_action(mut s,74);return}
+    if s.root.is_empty() {let _ = alert("Abre un proyecto con ⇧⌘O","La conexión pertenece a esta ventana.");return}
+    stash(mut s.hub)
+    if s.hub.lanes[4].prompt.trim().is_empty() {focus(s.ui,s.hub.prompt);return}
+    let a = s.hub.link
+    let model = s.hub.lanes[4].model.clone()
+    let error = http_problem(a.kind,a.base,model,a.key)
+    if !error.is_empty() {let _ = alert("Revisa la conexión",error);return}
+    let tools = get(s.hub.edit,c"state")==1
+    let selection = get(s.hub.context,c"state")==1
+    let prompt = session_prompt(s,false)
+    if prompt=="" || prompt.len()>96000 {let _=alert("Revisa la tarea","Comprueba la selección y limita la solicitud a 96 kB.");return}
+    let doc = s.docs[s.active]
+    let extra = if selection {"También se compartirá la selección.\n"} else {""}
+    let scope = if tools {"El agente podrá pedir líneas o buscar texto en ${doc.name}, incluidos cambios sin guardar. Hasta 4 solicitudes."}
+                else {"Una solicitud con tu tarea y la ruta relativa del archivo en foco, si pertenece al proyecto."}
+    let message = "$notice${a.base}\nModelo · $model\nProyecto · ${base_name(s.root)}\n\n$extra$scope\n\nLa API puede generar cargos. No tiene acceso a comandos, MCP ni escritura."
+    let reading=flow_read_option(notice,s.root,doc.path)
+    if reading!="" {
+        message.push("\n\n«Enviar con lectura» permite además pedir líneas y búsquedas en $reading, incluidos cambios sin guardar. Hasta 4 solicitudes.")
+    }
+    let decision=alert("¿Enviar a ${a.title}?",message,"Cancelar","Enviar",if reading=="" {""} else {"Enviar con lectura"})
+    if decision==1002 && reading!="" {tools=true} else if decision!=1001 {return}
+    if tools {prompt.push("\n\n${reader_instruction()}\nDocumento autorizado · ${doc.name}")}
+    s.hub.link.source = if tools {doc.text.clone()} else {""}
+    s.hub.link.prompt = move prompt
+    s.hub.link.run_model = model
+    s.hub.link.steps = 0
+    s.hub.link.use_tools = tools
+    s.hub.link.trace = ""
+    s.hub.lanes[4].last = "Consulta API"
+    s.hub.lanes[4].folder = s.root.clone()
+    s.hub.lanes[4].stopped = false
+    run_http_step(mut s.hub)
+    set(s.hub.edit,c"setState:",0)
+    set(s.hub.context,c"setState:",0)
+    redraw_hub(s.hub,s.root)
+}
+priv fn flow_read_option(notice:str,root:str,path:str)->str needs {std.sys.Fs} {
+    if notice.is_empty() || root.is_empty() || !path.starts_with("$root/") {return ""}
+    let relative=std.path.relative(root,path)
+    if !change_source(relative) || !change_path(root,relative) || (std.path.resolve(path) ?? "")!=path {return ""}
+    relative
+}
+
+test "flow offers explicit API document reading only on a project source" {
+    provide {std.sys.Host} {
+        let dir=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let root=std.path.resolve(dir.path())?
+        let path=std.path.join(root,"example.ts")
+        std.sys.write_text(path,"let value = 1")?
+        assert flow_read_option("fase",root,path)=="example.ts"
+        assert flow_read_option("",root,path)==""
+        assert flow_read_option("fase","$root/elsewhere",path)==""
+        assert flow_read_option("fase",root,"$root/.env")==""
+        assert flow_read_option("fase",root,"$root/secret.ts")==""
+    }
+}
+fn redact_reply(reply:str,key:str)->str {
+    if key.is_empty() {reply.clone()} else {reply.replace(key,"[clave omitida]")}
+}
+fn finish_http(mut h:Hub) needs {Mac,std.sys.Fs} {
+    let job = h.lanes[4].job
+    let good = job.status==0 && !job.truncated && job.error.is_empty() && !h.lanes[4].stopped
+    let answer = if good {redact_reply(http_reply(h.link.kind,job.output),h.link.key)} else {""}
+    let code = job.status
+    let limit = job.truncated || code==63
+    h.lanes[4].job.output = ""
+    if !answer.is_empty() && h.link.use_tools && h.link.steps<4 {
+        let response = read_tool(h.link.source,answer)
+        if !response.is_empty() {
+            h.link.trace.push("${h.link.steps}  ·  Lectura local   ${response.len()} B\n")
+            h.link.prompt.push("\n\nSolicitud del asistente\n$answer\n\nDatos del documento\n$response")
+            if h.link.steps==3 {h.link.prompt.push("\n\nFin de las herramientas. Entrega ahora la respuesta final en texto normal.")}
+            run_http_step(mut h)
+            return
+        }
+    }
+    let message = if h.lanes[4].stopped {"Consulta detenida."}
+        else if !answer.is_empty() {answer.clone()}
+        else if limit {"La respuesta supera 125 kB. Solicita un resultado más breve."}
+        else if code==22 {"El servidor rechazó la solicitud. Revisa el modelo, la clave y el saldo."}
+        else if code==28 {"Se agotó el tiempo de espera."}
+        else if code==6 || code==7 {"No se pudo conectar. Revisa el servidor, la red y el puerto."}
+        else {"La API no devolvió texto compatible. Revisa la dirección y el protocolo."}
+    if answer.is_empty() && code==0 {h.lanes[4].job.status = 1}
+    h.lanes[4].job.output = answer
+    h.lanes[4].log = "${h.link.title}  ·  ${h.link.run_model}\n${h.link.trace}\n$message"
+    h.link.prompt = ""
+    h.link.source = ""
+    h.link.trace = ""
+    h.link.use_tools = false
+}
+test "API errors and secrets stay outside the log and handoffs" {
+    assert redact_reply("dato abcd dato","abcd")=="dato [clave omitida] dato"
+    assert redact_reply("texto","")=="texto"
+    provide {Mac,std.sys.Host} {
+        let h = Hub{}
+        for _ in 0..5u64 {h.lanes.push(Lane{provider:Provider{name:"fixture",path:"",hint:""}})}
+        h.lanes[4].job=Job{output:"do-not-display",status:22}
+        h.link.source="temporary file content"
+        finish_http(mut h)
+        assert !h.lanes[4].log.contains("do-not-display") && h.lanes[4].job.output.is_empty()
+        assert h.link.source.is_empty()
+    }
+}
+
+test "independent projects keep responses and credentials separate, and stop at four turns" {
+    provide {Mac,std.sys.Host} {
+        let hubs=Vec.new<Hub>()
+        for i in 0..2u64 {
+            let h=Hub{link:Connection{key:"test-$i",steps:4,use_tools:true,source:"input-$i"}}
+            for _ in 0..5u64 {h.lanes.push(Lane{provider:Provider{name:"test",path:"",hint:""}})}
+            hubs.push(move h)
+        }
+        hubs[0].lanes[4].job = Job{status:0,output:r#"{"choices":[{"message":{"content":"{\"bc\":\"lines\",\"from\":1,\"count\":4}"}}]}"#}
+        finish_http(mut hubs[0])
+        assert hubs[0].link.steps==4 && !hubs[0].lanes[4].job.running
+        assert hubs[0].link.source.is_empty() && hubs[1].link.source=="input-1"
+        assert hubs[1].lanes[4].log.is_empty() && hubs[1].link.key=="test-1"
+        hubs[1].lanes[4].job = Job{status:0,output:r#"{"choices":[{"message":{"content":"answer test-1"}}]}"#}
+        finish_http(mut hubs[1])
+        assert hubs[1].lanes[4].job.output=="answer [clave omitida]"
+        assert !hubs[1].lanes[4].log.contains("test-1")
+        assert !hubs[0].lanes[4].log.contains("answer")
+    }
+}
+
+test "two simultaneous CLI jobs never share output or working directory" {
+    provide {Mac,std.sys.Host} {
+        let pool=make(c"NSAutoreleasePool")
+        defer do_it(pool,c"drain")
+        let a=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move a)?
+        let b=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move b)?
+        let left=launch("/bin/pwd",[],a.path(),[])
+        defer close_job(mut left)
+        let right=launch("/bin/pwd",[],b.path(),[])
+        defer close_job(mut right)
+        assert left.running && right.running && left.pid!=right.pid
+        settle_runner_job(mut left)
+        settle_runner_job(mut right)
+        assert left.status==0 && right.status==0 && left.output!=right.output
+        assert std.path.resolve(left.output.trim())?==std.path.resolve(a.path())?
+        assert std.path.resolve(right.output.trim())?==std.path.resolve(b.path())?
+    }
+}

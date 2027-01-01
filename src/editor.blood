@@ -1,0 +1,125 @@
+namespace bloodcode
+
+const BASE: u64 = 0x101216
+const PANEL: u64 = 0x16181E
+const BORDER: u64 = 0x282B33
+const FAINT: u64 = 0x8C94A5
+const TEXT: u64 = 0xDFE2EB
+const RED: u64 = 0xFF6379
+const BLUE: u64 = 0x85BAFF
+
+@derive(Copy)
+struct Canvas { frame: u64, scroll: u64, view: u64, gutter: u64, gutter_scroll: u64, layout: u64 }
+priv fn scroll_area(parent: u64, f: Rect, mask: u64, horizontal: bool, vertical: bool, ink: u64) -> u64 needs { Mac } {
+    let sc = view(c"NSScrollView",parent,f,mask)
+    set(sc,c"setBorderType:",0)
+    set(sc,c"setBackgroundColor:",color(ink))
+    set(sc,c"setHasVerticalScroller:",if vertical { 1 } else { 0 })
+    set(sc,c"setHasHorizontalScroller:",if horizontal { 1 } else { 0 })
+    set(sc,c"setAutohidesScrollers:",1)
+    set(sc,c"setScrollerStyle:",1)
+    set(sc,c"setDrawsBackground:",1)
+    sc
+}
+fn textbox(sc: u64, editable: bool) -> u64 needs { Mac } {
+    let size = Mac.size_of(sc,sel(c"contentSize"))
+    let tv = view(c"NSTextView",0,rect(0.0,0.0,size.x,size.y),if editable {2} else {0})
+    for k in [c"setRichText:",c"setImportsGraphics:",c"setAllowsUndo:",c"setAutomaticQuoteSubstitutionEnabled:",
+              c"setAutomaticDashSubstitutionEnabled:",c"setAutomaticTextReplacementEnabled:",c"setAutomaticSpellingCorrectionEnabled:",
+              c"setContinuousSpellCheckingEnabled:",c"setSmartInsertDeleteEnabled:",c"setAutomaticLinkDetectionEnabled:",
+              c"setUsesFontPanel:",c"setUsesFindPanel:"] { set(tv,k,0) }
+    set(tv,c"setFont:",font(14.0,0.0,true))
+    set(tv,c"setTextColor:",color(if editable { TEXT } else { 0x687286 }))
+    set(tv,c"setBackgroundColor:",color(BASE))
+    set(tv,c"setInsertionPointColor:",color(RED))
+    set(tv,c"setEditable:",if editable {1} else {0})
+    set(tv,c"setSelectable:",if editable {1} else {0})
+    set(tv,c"setVerticallyResizable:",1)
+    set(tv,c"setHorizontallyResizable:",if editable {1} else {0})
+    Mac.point(tv,sel(c"setMinSize:"),Pair { x: 0.0, y: size.y })
+    Mac.point(tv,sel(c"setMaxSize:"),Pair { x: 10000000.0, y: 100000000.0 })
+    Mac.point(tv,sel(c"setTextContainerInset:"),Pair { x: 7.0, y: 13.0 })
+    let container = get(tv,c"textContainer")
+    if editable {
+        set(container,c"setWidthTracksTextView:",0)
+        Mac.point(container,sel(c"setContainerSize:"),Pair { x: 10000000.0, y: 100000000.0 })
+    } else {
+        set(container,c"setWidthTracksTextView:",1)
+        set(tv,c"setAlignment:",2)
+    }
+    set(sc,c"setDocumentView:",tv)
+    tv
+}
+fn editor(parent: u64, f: Rect) -> Canvas needs { Mac } {
+    let body = panel(parent,f,BASE,18)
+    let ruler = scroll_area(body,rect(0.0,0.0,72.0,f.h),16,false,false,BASE)
+    let sc = scroll_area(body,rect(73.0,0.0,f.w - 73.0,f.h),18,true,true,BASE)
+    let _ = panel(body,rect(72.0,0.0,1.0,f.h),0x1E2027,16)
+    let tv = textbox(sc,true)
+    let gutter = textbox(ruler,false)
+    set(gutter,c"setAccessibilityElement:",0)
+    set(tv,c"setAccessibilityLabel:",ns("Editor de código"))
+    let layout = get(tv,c"layoutManager")
+    set(layout,c"setAllowsNonContiguousLayout:",1)
+    Canvas { frame: body, scroll: sc, view: tv, gutter, gutter_scroll: ruler, layout }
+}
+fn numbers(c: Canvas, count: u64) needs { Mac } {
+    let list = ""
+    if count <= 50000 {
+        for i in 0..count {
+            if i > 0 { list.push("\n") }
+            std.text.push_u64(mut list,i+1)
+        }
+    }
+    set(c.gutter,c"setString:",ns(list))
+    set(c.gutter,c"setAlignment:",2)
+}
+fn sync_gutter(c: Canvas) needs { Mac } {
+    let y = bounds(get(c.scroll,c"contentView")).y
+    let clip = get(c.gutter_scroll,c"contentView")
+    if bounds(clip).y != y {
+        Mac.point(clip,sel(c"scrollToPoint:"),Pair {x:0.0,y})
+        set(c.gutter_scroll,c"reflectScrolledClipView:",clip)
+    }
+}
+fn cursor(c: Canvas) -> Span needs { Mac } { Mac.span(c.view,sel(c"selectedRange")) }
+fn jump(c: Canvas, offset: u64, count: u64) needs { Mac } {
+    let n = get(get(c.view,c"string"),c"length")
+    let start = std.num.min(offset,n)
+    let s = Span {start, size:std.num.min(count,n-start)}
+    Mac.range(c.view,sel(c"setSelectedRange:"),s)
+    Mac.range(c.view,sel(c"scrollRangeToVisible:"),s)
+    sync_gutter(c)
+}
+fn reink(c: Canvas, text: str, name: str) needs { Mac } {
+    let n = get(get(c.view,c"string"),c"length")
+    if n == 0 { return }
+    let key = ns("NSColor")
+    Mac.del(c.layout,sel(c"removeTemporaryAttribute:forCharacterRange:"),key,Span {start:0,size:n})
+    // Avoid full-document styling on very large buffers.
+    if text.len() > 524288 { return }
+    let colors = [color(TEXT),color(0x7C889C),color(0x87D7B3),color(0xFF7889),color(BLUE),
+                  color(0xF3C87B),color(0xCAA1FF),color(0xC4A2FC)]
+    let op = sel(c"addTemporaryAttribute:value:forCharacterRange:")
+    let spans = highlight(text,name)
+    for t in spans {
+        if t.start + t.size <= n && t.ink < 8 {
+            Mac.add(c.layout,op,key,colors[t.ink],Span {start:t.start,size:t.size})
+        }
+    }
+}
+fn put(c: Canvas, text: str) needs { Mac } {
+    Mac.insert(c.view,sel(c"insertText:replacementRange:"),ns(text),cursor(c))
+}
+fn newline(c: Canvas) needs { Mac } {
+    let selected = cursor(c)
+    let original = get(c.view,c"string")
+    let before = string_of(one(original,c"substringToIndex:",selected.start))
+    let bytes: [u8] = before
+    let start = if std.bytes.rfind_byte(bytes,10u8) is .Some(p) { p+1 } else { 0u64 }
+    let i = start
+    while i < before.len() && (before.byte(i) == 32 || before.byte(i) == 9) { i += 1 }
+    let extra = if before.ends_with("{") || before.ends_with("[") || before.ends_with(":") { "    " } else { "" }
+    put(c,"\n${before[start..i]}$extra")
+}
+

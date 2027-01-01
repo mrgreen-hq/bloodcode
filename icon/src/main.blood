@@ -1,0 +1,200 @@
+namespace icon
+
+// macOS arm64. Draw vectors in a 1024-point canvas, once per pixel density.
+@repr(C) @derive(Copy)
+struct Point { x: f64, y: f64 }
+
+extern service Mac {
+    fn class_of(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn call(obj: u64, op: u64) -> u64 = "objc_msgSend"
+    fn one(obj: u64, op: u64, a: u64) -> u64 = "objc_msgSend"
+    fn two(obj: u64, op: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn none(obj: u64, op: u64) = "objc_msgSend"
+    fn set(obj: u64, op: u64, val: u64) = "objc_msgSend"
+    fn from_bytes(obj: u64, op: u64, @ptr data: [u8], len: u64, encoding: u64) -> u64 = "objc_msgSend"
+    fn point(obj: u64, op: u64, move p: Point) = "objc_msgSend"
+    fn bezier(obj: u64, op: u64, move p: Point, move a: Point, move b: Point) = "objc_msgSend"
+    fn number(obj: u64, op: u64, val: f64) = "objc_msgSend"
+    fn color(obj: u64, op: u64, r: f64, g: f64, b: f64, a: f64) -> u64 = "objc_msgSend"
+    fn gradient(obj: u64, op: u64, path: u64, angle: f64) = "objc_msgSend"
+    fn bitmap(obj: u64, op: u64, planes: u64, w: u64, h: u64, bits: u64, samples: u64,
+              alpha: bool, planar: bool, space: u64, row: u64, pixel: u64) -> u64 = "objc_msgSend"
+    fn write(obj: u64, op: u64, path: u64, atomic: bool) -> bool = "objc_msgSend"
+}
+fn cls(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.class_of(name) }
+fn sel(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.sel(name) }
+fn get(o: u64, k: std.ffi.CStr) -> u64 needs { Mac } { Mac.call(o, sel(k)) }
+fn set(o: u64, k: std.ffi.CStr, x: u64) needs { Mac } { Mac.set(o, sel(k), x) }
+fn act(o: u64, k: std.ffi.CStr) needs { Mac } { Mac.none(o, sel(k)) }
+fn alloc(k: std.ffi.CStr) -> u64 needs { Mac } { get(cls(k), c"alloc") }
+fn auto(o: u64) -> u64 needs { Mac } { get(o, c"autorelease") }
+fn ns(s: str) -> u64 needs { Mac } {
+    auto(Mac.from_bytes(alloc(c"NSString"), sel(c"initWithBytes:length:encoding:"), s, s.len(), 4))
+}
+fn color(ink: u64, alpha: f64 = 1.0) -> u64 needs { Mac } {
+    Mac.color(cls(c"NSColor"), sel(c"colorWithSRGBRed:green:blue:alpha:"),
+        ((ink / 65536) % 256).to_f64() / 255.0, ((ink / 256) % 256).to_f64() / 255.0,
+        (ink % 256).to_f64() / 255.0, alpha)
+}
+fn begin(x: f64, y: f64) -> u64 needs { Mac } {
+    let p = get(cls(c"NSBezierPath"), c"bezierPath")
+    Mac.point(p, sel(c"moveToPoint:"), Point { x, y })
+    p
+}
+fn line(p: u64, x: f64, y: f64) needs { Mac } {
+    Mac.point(p, sel(c"lineToPoint:"), Point { x, y })
+}
+fn curve(p: u64, a: f64, b: f64, c: f64, d: f64, x: f64, y: f64) needs { Mac } {
+    Mac.bezier(p, sel(c"curveToPoint:controlPoint1:controlPoint2:"),
+        Point { x, y }, Point { x: a, y: b }, Point { x: c, y: d })
+}
+fn stroke(p: u64, ink: u64, width: f64, alpha: f64 = 1.0) needs { Mac } {
+    act(color(ink, alpha), c"setStroke")
+    Mac.number(p, sel(c"setLineWidth:"), width)
+    set(p, c"setLineJoinStyle:", 1)
+    set(p, c"setLineCapStyle:", 1)
+    act(p, c"stroke")
+}
+fn ramp(p: u64, start: u64, end: u64, angle: f64, alpha: f64 = 1.0) needs { Mac } {
+    let gradient = auto(Mac.two(alloc(c"NSGradient"), sel(c"initWithStartingColor:endingColor:"),
+                                color(start, alpha), color(end, alpha)))
+    Mac.gradient(gradient, sel(c"drawInBezierPath:angle:"), p, angle)
+}
+fn save() needs { Mac } { act(cls(c"NSGraphicsContext"), c"saveGraphicsState") }
+fn restore() needs { Mac } { act(cls(c"NSGraphicsContext"), c"restoreGraphicsState") }
+fn shadow(ink: u64, opacity: f64, blur: f64, y: f64) needs { Mac } {
+    let sh = auto(get(cls(c"NSShadow"), c"new"))
+    set(sh, c"setShadowColor:", color(ink, opacity))
+    Mac.number(sh, sel(c"setShadowBlurRadius:"), blur)
+    Mac.point(sh, sel(c"setShadowOffset:"), Point { x: 0.0, y })
+    act(sh, c"set")
+}
+fn raised(path: u64, ink: u64, opacity: f64, blur: f64, y: f64) needs { Mac } {
+    save()
+    shadow(ink, opacity, blur, y)
+    act(color(ink), c"setFill")
+    act(path, c"fill")
+    restore()
+}
+fn render(size: u64) needs { Mac } {
+    let scale = size.to_f64() / 1024.0
+    let tr = get(cls(c"NSAffineTransform"), c"transform")
+    Mac.number(tr, sel(c"scaleBy:"), scale)
+    act(tr, c"concat")
+
+    // Inset 824 pt tile. Use continuous corners instead of circular arcs.
+    let tile = begin(399.0, 924.0)
+    line(tile, 625.0, 924.0)
+    curve(tile, 756.0, 924.0, 808.0, 917.0, 864.0, 864.0)
+    curve(tile, 917.0, 808.0, 924.0, 756.0, 924.0, 625.0)
+    line(tile, 924.0, 399.0)
+    curve(tile, 924.0, 268.0, 917.0, 216.0, 864.0, 160.0)
+    curve(tile, 808.0, 107.0, 756.0, 100.0, 625.0, 100.0)
+    line(tile, 399.0, 100.0)
+    curve(tile, 268.0, 100.0, 216.0, 107.0, 160.0, 160.0)
+    curve(tile, 107.0, 216.0, 100.0, 268.0, 100.0, 399.0)
+    line(tile, 100.0, 625.0)
+    curve(tile, 100.0, 756.0, 107.0, 808.0, 160.0, 864.0)
+    curve(tile, 216.0, 917.0, 268.0, 924.0, 399.0, 924.0)
+    act(tile, c"closePath")
+    raised(tile, 0x000000, 0.28, 22.0 * scale, -12.0 * scale)
+    ramp(tile, 0x383846, 0x0B0D14, 285.0)
+    stroke(tile, 0x929198, 3.0, 0.38)
+    save()
+    act(tile, c"addClip")
+    stroke(tile, 0xFFFFFF, 7.0, 0.043)
+
+    // Main silhouette, continuous shoulder, slightly softened apex.
+    let drop = begin(497.0, 810.0)
+    curve(drop, 505.0, 821.0, 519.0, 821.0, 527.0, 810.0)
+    curve(drop, 601.0, 713.0, 768.0, 571.0, 768.0, 438.0)
+    curve(drop, 768.0, 302.0, 659.0, 198.0, 512.0, 198.0)
+    curve(drop, 365.0, 198.0, 256.0, 302.0, 256.0, 438.0)
+    curve(drop, 256.0, 571.0, 423.0, 713.0, 497.0, 810.0)
+    act(drop, c"closePath")
+    raised(drop, 0x080914, 0.6, 34.0 * scale, -20.0 * scale)
+    ramp(drop, 0xFF7959, 0xF90842, 305.0)
+    save()
+    act(drop, c"addClip")
+    let facet = begin(536.0, 840.0)
+    curve(facet, 425.0, 605.0, 297.0, 278.0, 600.0, 188.0)
+    line(facet, 111.0, 144.0)
+    line(facet, 105.0, 828.0)
+    act(facet, c"closePath")
+    ramp(facet, 0xFFD9B0, 0xFF1D47, 258.0, 0.57)
+    let base = begin(795.0, 607.0)
+    curve(base, 732.0, 344.0, 578.0, 183.0, 312.0, 278.0)
+    line(base, 268.0, 112.0)
+    line(base, 810.0, 124.0)
+    act(base, c"closePath")
+    ramp(base, 0xBC0024, 0x930541, 270.0, 0.5)
+    stroke(drop, 0xFFFFFF, 11.0, 0.13)
+    restore()
+
+    // Mirrored chevrons. Thicken and expand at 16 and 32 px.
+    let weight: f64 = if size <= 32 { 62.0 } else { 50.0 }
+    for side in [-1.0f64, 1.0] {
+        let inner = 512.0 + side * 56.0
+        let outer = 512.0 + side * 151.0
+        let mark = begin(inner, 529.0)
+        line(mark, outer, 445.0)
+        line(mark, inner, 361.0)
+        save()
+        shadow(0x8D0325, 0.38, 9.0 * scale, -8.0 * scale)
+        stroke(mark, 0xFFFFFF, weight)
+        restore()
+    }
+    restore()
+}
+fn write_icon(size: u64, logical: u64, file: str) needs { Mac } {
+    let pool = get(cls(c"NSAutoreleasePool"), c"new")
+    let image = auto(Mac.bitmap(alloc(c"NSBitmapImageRep"),
+        sel(c"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:"),
+        0, size, size, 8, 4, true, false, ns("NSCalibratedRGBColorSpace"), 0, 0))
+    assert image != 0
+    let ctx = Mac.one(cls(c"NSGraphicsContext"), sel(c"graphicsContextWithBitmapImageRep:"), image)
+    assert ctx != 0
+    save()
+    set(cls(c"NSGraphicsContext"), c"setCurrentContext:", ctx)
+    render(size)
+    restore()
+    Mac.point(image, sel(c"setSize:"), Point { x: logical.to_f64(), y: logical.to_f64() })
+    let png = Mac.two(image, sel(c"representationUsingType:properties:"), 4, get(cls(c"NSDictionary"), c"dictionary"))
+    assert Mac.write(png, sel(c"writeToFile:atomically:"), ns(file), true)
+    act(pool, c"drain")
+}
+
+// ICNS uses big-endian lengths including each eight-byte chunk header. The
+// high-density entries retain their point sizes even where pixel sizes match.
+fn add_image(mut chunks: Vec<u8>, tag: str, logical: u64, retina: bool) needs { Mac, std.sys.Fs } fails { std.sys.IoError } {
+    let suffix = if retina { "@2x" } else { "" }
+    let size = if retina { logical * 2 } else { logical }
+    let file = "BloodCode.iconset/icon_${logical}x${logical}${suffix}.png"
+    write_icon(size, logical, file)
+    let png = std.sys.Fs.read(file)?
+    chunks.push_bytes(tag)
+    chunks.push_u32_be((png.len() + 8).to_u32())
+    chunks.push_bytes(png)
+}
+pub fn main() fails { std.sys.IoError } {
+    provide { Mac, std.sys.Host } {
+        std.sys.Fs.make_dir_all("BloodCode.iconset")?
+        let chunks = Vec.new<u8>()
+        add_image(mut chunks, "icp4", 16, false)?
+        add_image(mut chunks, "icp5", 32, false)?
+        add_image(mut chunks, "ic07", 128, false)?
+        add_image(mut chunks, "ic08", 256, false)?
+        add_image(mut chunks, "ic09", 512, false)?
+        add_image(mut chunks, "ic11", 16, true)?
+        add_image(mut chunks, "ic12", 32, true)?
+        add_image(mut chunks, "ic13", 128, true)?
+        add_image(mut chunks, "ic14", 256, true)?
+        add_image(mut chunks, "ic10", 512, true)?
+        let iconset = Vec.with_capacity<u8>(chunks.len() + 8)
+        iconset.push_bytes("icns")
+        iconset.push_u32_be((chunks.len() + 8).to_u32())
+        iconset.push_bytes(chunks)
+        std.sys.Fs.write("BloodCode.icns", iconset)?
+    }
+}

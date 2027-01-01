@@ -1,0 +1,7 @@
+Package {
+    name: "icon"
+    ffi: Ffi {
+        symbols: ["objc_getClass", "sel_registerName", "objc_msgSend"]
+        macos: Link { frameworks: ["AppKit", "Foundation"] }
+    }
+}

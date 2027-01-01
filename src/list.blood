@@ -1,0 +1,184 @@
+namespace bloodcode
+
+/// A path is relative to the open project. Actions 40 and 41 mean toggle and open.
+pub struct Row {
+    title: str,
+    detail: str = "",
+    icon: str = "doc",
+    ink: u64 = 0x9AABC4,
+    path: str = "",
+    line: u64 = 0,
+    action: u64 = 0,
+    depth: u64 = 0,
+}
+
+// Language, SF Symbol and tint share a single lookup for sidebar and status.
+priv fn list_kind(title: str) -> (str, str, u64) {
+    let name = std.text.ascii_lower_str(title)
+    match name {
+        "makefile" | "gnumakefile" => return ("Makefile", "hammer", 0xACB9CF),
+        "dockerfile" | "containerfile" => return ("Dockerfile", "shippingbox", 0x70BDED),
+        "cmakelists.txt" => return ("CMake", "hammer", 0x89C2BC),
+        "license" | "licence" => return ("Texto plano", "doc.text", 0xBEAF92),
+        "cargo.lock" => return ("TOML", "lock", 0xA7AFBF),
+        ".gitignore" | ".gitattributes" | ".gitmodules" => return ("Git", "point.3.connected.trianglepath.dotted", 0xDB8770),
+        ".editorconfig" | ".gitconfig" | ".npmrc" => return ("INI", "slider.horizontal.3", 0xAEAFCD),
+        ".zshrc" | ".bashrc" | ".profile" | ".bash_profile" => return ("Shell", "terminal", 0x7DC4A2),
+        _ => (),
+    }
+    if name == ".env" || name.starts_with(".env.") {
+        return ("Dotenv", "key", 0xDBBC85)
+    }
+    let code = "chevron.left.forwardslash.chevron.right"
+    match std.path.extension(name) ?? "" {
+        "blood" => ("Blood", "drop.fill", 0xFF667B),
+        "swift" => ("Swift", "swift", 0xFF9670),
+        "rs" => ("Rust", "gearshape.fill", 0xE8A57D),
+        "zig" => ("Zig", "bolt.fill", 0xEEC171),
+        "m" => ("Objective-C", code, 0x87ACE6),
+        "mm" => ("Objective-C++", code, 0x87ACE6),
+        "h" | "c" => ("C", code, 0x84B7E2),
+        "cpp" | "cxx" | "cc" | "hpp" | "hxx" | "hh" => ("C++", code, 0x86A8EB),
+        "cs" => ("C#", "number", 0xBEA2E8),
+        "go" => ("Go", code, 0x75D4E0),
+        "py" | "pyw" | "pyi" => ("Python", code, 0x85BEEE),
+        "java" => ("Java", "cup.and.saucer", 0xE79577),
+        "kt" | "kts" => ("Kotlin", code, 0xC599ED),
+        "rb" => ("Ruby", "diamond.fill", 0xED7E87),
+        "php" => ("PHP", code, 0xB2A3EE),
+        "js" | "mjs" | "cjs" => ("JavaScript", code, 0xE8C96A),
+        "jsx" => ("JavaScript JSX", code, 0xE8C96A),
+        "ts" | "mts" | "cts" => ("TypeScript", code, 0x79B5FB),
+        "tsx" => ("TypeScript JSX", code, 0x79B5FB),
+        "vue" => ("Vue", code, 0x83D2B1),
+        "svelte" => ("Svelte", code, 0xFE9269),
+        "html" | "htm" => ("HTML", code, 0xF7A080),
+        "css" => ("CSS", "number", 0xA99AE9),
+        "scss" | "sass" => ("Sass", "number", 0xE59ABA),
+        "sql" => ("SQL", "cylinder", 0x95BEF1),
+        "json" | "jsonl" | "geojson" => ("JSON", "curlybraces", 0xD5BF7B),
+        "jsonc" => ("JSON con comentarios", "curlybraces", 0xD5BF7B),
+        "toml" => ("TOML", "slider.horizontal.3", 0xC2ACDD),
+        "yml" | "yaml" => ("YAML", "slider.horizontal.3", 0xA3B4CA),
+        "ini" | "conf" | "cfg" => ("INI", "slider.horizontal.3", 0xA3B4CA),
+        "xml" | "plist" => ("XML", code, 0xB3B5D6),
+        "md" | "markdown" | "mdx" => ("Markdown", "doc.richtext", 0x89BEDC),
+        "sh" | "bash" | "zsh" | "fish" | "command" => ("Shell", "terminal", 0x7DC4A2),
+        "csv" | "tsv" => ("Texto delimitado", "tablecells", 0x93BA99),
+        "svg" => ("SVG", "scribble", 0xC1A1DD),
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "icns" | "heic" => ("Imagen", "photo", 0xA9A7DA),
+        "lock" => ("Texto plano", "lock", 0xA7AFBF),
+        _ => ("Texto plano", "doc.text", 0x9AABC4),
+    }
+}
+
+pub fn file_language(name: str) -> str {
+    let (language, _, _) = list_kind(std.path.file_name(name) ?? name.clone())
+    language
+}
+
+priv fn list_file(path: str, depth: u64, quick: bool) -> Row {
+    let title = std.path.file_name(path) ?? path.clone()
+    let detail = if quick { std.path.parent(path) ?? "" } else { "" }
+    let (_, icon, ink) = list_kind(title)
+    Row { title, detail, icon, ink, depth, path: path.clone(), action: 41 }
+}
+
+pub fn file_row(path: str) -> Row {
+    list_file(path, 0, true)
+}
+
+// A folder is one contiguous range in the sorted project index. Find the
+// exclusive upper bound without constructing strings for any descendants.
+priv fn list_after(paths: Vec<str>, first: u64, end: u64, prefix: str) -> u64 {
+    let lo = first + 1
+    if lo == end || !paths[lo].starts_with(prefix) { return lo }
+    lo += 1
+    let hi = end
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if paths[mid].starts_with(prefix) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+@derive(Copy)
+priv struct ListSpan { first: u64, end: u64, offset: u64, depth: u64 }
+
+priv fn list_level(paths: Vec<str>, expanded: Set<str>, span: ListSpan, limit: u64, mut rows: Vec<Row>) {
+    // Two passes preserve directory-first ordering even when files such as
+    // "a.txt" sort before the path "a/b.txt". Both passes jump past subtrees.
+    for pass in 0..2u64 {
+        let index = span.first
+        while index < span.end && rows.len() < limit {
+            let path = paths[index]
+            if path.len() <= span.offset { index += 1; continue }
+            let slash = std.bytes.find_byte(path, span.offset, path.len(), 47u8)
+            if slash == path.len() {
+                if pass == 1 { rows.push(list_file(path, span.depth, false)) }
+                index += 1
+                continue
+            }
+            let prefix: view str = path[0..slash + 1]
+            let after = list_after(paths, index, span.end, prefix)
+            if pass == 0 && slash > span.offset {
+                let rel: view str = path[0..slash]
+                let open = expanded.contains(rel)
+                let title: view str = path[span.offset..slash]
+                rows.push(Row {
+                    title: title.to_owned(), path: rel.to_owned(), action: 40, depth: span.depth,
+                    icon: if open { "folder.fill" } else { "folder" },
+                    ink: if open { 0x91B9EE } else { 0x96ACC7 },
+                })
+                if open && rows.len() < limit {
+                    let sub = ListSpan { first: index, end: after, offset: slash + 1, depth: span.depth + 1 }
+                    list_level(paths, expanded, sub, limit, mut rows)
+                }
+            }
+            index = after
+        }
+    }
+}
+
+/// Render visible rows directly from the sorted relative paths returned by files().
+pub fn tree_rows(paths: Vec<str>, expanded: Set<str>, limit: u64) -> Vec<Row> {
+    let rows = Vec.new<Row>()
+    let root = ListSpan { first: 0, end: paths.len(), offset: 0, depth: 0 }
+    list_level(paths, expanded, root, limit, mut rows)
+    rows
+}
+
+test "sidebar shows folders before files and only when their parent is expanded" {
+    let paths: Vec<str> = ["A.md", "app.txt", "app/code/α.swift", "app/init.blood", "app/test/demo.js", "apple/readme", "z.py"]
+    let expanded = Set.new<str>()
+    let _ = expanded.insert("app/code")
+    let flat = tree_rows(paths, expanded, 50)
+    assert flat.len() == 5
+    assert flat[0].title == "app" && flat[0].icon == "folder" && flat[0].action == 40
+    assert flat[1].path == "apple" && flat[2].path == "A.md"
+    let _ = expanded.insert("app")
+    let rows = tree_rows(paths, expanded, 50)
+    assert rows.len() == 9
+    assert rows[0].icon == "folder.fill"
+    assert rows[1].title == "code" && rows[1].depth == 1
+    assert rows[2].path == "app/code/α.swift" && rows[2].depth == 2 && rows[2].action == 41
+    assert rows[2].title == "α.swift" && rows[2].icon == "swift" && rows[2].detail.is_empty()
+    assert rows[3].path == "app/test" && rows[4].title == "init.blood"
+    assert rows[4].icon == "drop.fill" && rows[8].path == "z.py"
+    assert tree_rows(paths, expanded, 3).len() == 3
+    assert tree_rows(paths, expanded, 0).is_empty()
+    assert tree_rows([], expanded, 1).is_empty()
+}
+
+test "sidebar quick-open preserves Unicode, parent paths and file language" {
+    let row = file_row("raíces/文/ñ.BLOOD")
+    assert row.action == 41 && row.path == "raíces/文/ñ.BLOOD"
+    assert row.title == "ñ.BLOOD" && row.detail == "raíces/文"
+    assert row.ink == 0xFF667B && row.depth == 0
+    assert file_row("README.md").detail == ""
+    assert file_language(row.path) == "Blood"
+    assert file_language("main.swift") == "Swift"
+    assert file_language("Dockerfile") == "Dockerfile"
+    assert file_language("config/.env.local") == "Dotenv"
+    assert file_language("unknown") == "Texto plano"
+}

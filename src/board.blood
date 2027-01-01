@@ -1,0 +1,162 @@
+namespace bloodcode
+
+const MINT:u64 = 0x75DCBC
+const VIOLET:u64 = 0xC3A2FF
+struct Board {
+    kind:u64=0, strip:u64=0, pane:u64=0, sheet:u64=0, w:f64=0.0,h:f64=0.0,
+    map:CodeMap=CodeMap{}, center:u64=0, picker:u64=0, visited:Vec<u64>=[],
+    visible:Vec<u64>=[], page:u64=0, lines:Vec<u64>=[], declarations:Vec<str>=[], binding:str="",
+    flow:Flow=Flow{}, draft:str="", input:u64=0, parallel:bool=false,
+    changed:bool=false,
+    pickers:Vec<u64>=[]
+}
+fn board_init(mut s:State) needs {Mac} {
+    let u=s.ui
+    let h=bounds(u.right).h
+    s.board.strip = panel(u.right,rect(6.0,h-73.0,198.0,26.0),BASE,8)
+    let pane=scroll_area(u.right,rect(0.0,0.0,bounds(u.right).w,h-77.0),18,true,true,BASE)
+    let sheet=view(c"NSView",0,rect(0.0,0.0,708.0,508.0))
+    set(pane,c"setDocumentView:",sheet)
+    set(pane,c"setHidden:",1)
+    s.board.pane=pane
+    s.board.sheet=sheet
+    view_tabs(s)
+}
+fn view_tabs(s:State) needs {Mac} {
+    let bar = s.board.strip
+    if bar==0 {return}
+    clear(bar)
+    let titles=["Código","Grafo","Flujo"]
+    let inks=[RED,MINT,VIOLET]
+    for i in 0..3u64 {
+        let x = 66.0*i.to_f64()
+        let on = s.board.kind==i
+        let mark = if on {0x292D38u64} else {BASE}
+        let _ = pill(bar,s.ui.inbox,220+i,rect(x,1.0,63.0,24.0),titles[i],mark,if on {inks[i]} else {FAINT})
+    }
+}
+fn store_goal(mut s:State) needs {Mac} {
+    if s.board.input!=0 && s.board.kind==2 {s.board.draft=string_of(get(s.board.input,c"string"))}
+}
+fn return_to_code(mut s:State) needs {Mac} {
+    if s.board.kind==0 {return}
+    store_goal(mut s)
+    s.board.kind=0
+    s.board.input=0
+    set(s.board.pane,c"setHidden:",1)
+    // Release the Retina backing image and all off-screen controls.
+    focus(s.ui,s.ui.win)
+    clear(s.board.sheet)
+    s.board.picker=0
+    s.board.pickers=[]
+    set(s.ui.c.frame,c"setHidden:",0)
+    view_tabs(s)
+    focus(s.ui,s.ui.c.view)
+}
+fn paint_board(mut s:State) needs {Mac} {
+    if s.board.kind==0 {return}
+    let pane=s.board.pane
+    let sheet=s.board.sheet
+    let w=std.num.max(704.0,bounds(pane).w)
+    let h=std.num.max(508.0,bounds(pane).h)
+    let focused=s.board.input!=0 && get(s.ui.win,c"firstResponder")==s.board.input
+    store_goal(mut s)
+    let selection=if focused {Mac.span(s.board.input,sel(c"selectedRange"))} else {Span{start:0,size:0}}
+    if focused {focus(s.ui,s.ui.win)}
+    s.board.input=0
+    s.board.w=bounds(pane).w
+    s.board.h=bounds(pane).h
+    clear(sheet)
+    locate(sheet,rect(0.0,0.0,w,h))
+    if s.board.kind==1 {paint_map(mut s,w,h)}
+    else {paint_flow(mut s,w,h)}
+    let clip=get(pane,c"contentView")
+    Mac.point(clip,sel(c"scrollToPoint:"),Pair{x:0.0,y:h-bounds(clip).h})
+    set(pane,c"reflectScrolledClipView:",clip)
+    if focused && s.board.input!=0 {
+        focus(s.ui,s.board.input)
+        if selection.start+selection.size<=get(get(s.board.input,c"string"),c"length") {
+            Mac.range(s.board.input,sel(c"setSelectedRange:"),selection)
+        }
+    }
+    s.board.changed=false
+}
+fn board_view(mut s:State, kind:u64) needs {Mac,std.sys.Fs} {
+    if kind==0 {return_to_code(mut s);return}
+    store_goal(mut s)
+    s.board.input=0
+    // Prioritize the diagram over the navigator on a compact display.
+    if bounds(s.ui.right).w<704.0 && s.side_on {
+        s.side_on=false
+        wide(mut s,false)
+    }
+    if bounds(s.ui.right).w<704.0 && s.hub.visible {
+        s.hub.visible=false
+        set(s.hub.pane,c"setHidden:",1)
+        wide(mut s,false)
+    }
+    s.board.kind=kind
+    set(s.ui.c.frame,c"setHidden:",1)
+    set(s.board.pane,c"setHidden:",0)
+    focus(s.ui,s.ui.win)
+    view_tabs(s)
+    if kind==1 {load_map(mut s)}
+    if kind==2 && s.board.draft=="" && s.board.flow.steps.is_empty() {s.board.draft=string_of(get(s.hub.prompt,c"string"))}
+    paint_board(mut s)
+    if s.board.input!=0 {focus(s.ui,s.board.input)}
+}
+fn diagram(w:f64,h:f64) -> u64 needs {Mac} {
+    let canvas=auto(Mac.sized(alloc(c"NSImage"),sel(c"initWithSize:"),Pair{x:w,y:h}))
+    do_it(canvas,c"lockFocus")
+    canvas
+}
+fn finish_diagram(sheet:u64, canvas:u64, f:Rect) needs {Mac} {
+    do_it(canvas,c"unlockFocus")
+    let bitmap=view(c"NSImageView",sheet,f)
+    set(bitmap,c"setImage:",canvas)
+    set(bitmap,c"setAccessibilityElement:",0)
+}
+fn grid_dots(w:f64,h:f64) needs {Mac} {
+    let p=get(cls(c"NSBezierPath"),c"bezierPath")
+    let op=sel(c"appendBezierPathWithOvalInRect:")
+    let x=12.0
+    while x<w {
+        let y=12.0
+        while y<h {
+            Mac.position(p,op,rect(x,y,1.6,1.6))
+            y+=22.0
+        }
+        x+=22.0
+    }
+    do_it(color(0x262B35),c"setFill")
+    do_it(p,c"fill")
+}
+fn wire(a:Pair,b:Pair,ink:u64) needs {Mac} {
+    let p=get(cls(c"NSBezierPath"),c"bezierPath")
+    let mid=(a.x+b.x)*0.5
+    Mac.point(p,sel(c"moveToPoint:"),a)
+    Mac.bezier(p,sel(c"curveToPoint:controlPoint1:controlPoint2:"),b,Pair{x:mid,y:a.y},Pair{x:mid,y:b.y})
+    Mac.number(p,sel(c"setLineWidth:"),1.65)
+    do_it(color(ink),c"setStroke")
+    do_it(p,c"stroke")
+    let arrow=get(cls(c"NSBezierPath"),c"bezierPath")
+    Mac.point(arrow,sel(c"moveToPoint:"),b)
+    Mac.point(arrow,sel(c"lineToPoint:"),Pair{x:b.x-7.0,y:b.y+4.0})
+    Mac.point(arrow,sel(c"lineToPoint:"),Pair{x:b.x-7.0,y:b.y-4.0})
+    do_it(arrow,c"closePath")
+    do_it(color(ink),c"setFill")
+    do_it(arrow,c"fill")
+}
+fn card(p:u64,f:Rect,outline:u64,fill:u64)->u64 needs {Mac} {
+    let frame=panel(p,f,outline,0,11.0)
+    panel(frame,rect(1.0,1.0,f.w-2.0,f.h-2.0),fill,0,10.0)
+}
+fn center_text(p:u64,f:Rect,title:str,tint:u64,size:f64,weight:f64=0.18) needs {Mac} {
+    let l=label(p,f,title,tint,size,weight)
+    set(l,c"setAlignment:",1)
+}
+fn board_command(mut s:State,tag:u64) needs {Mac,std.sys.Fs} {
+    if tag>=220 && tag<=222 {board_view(mut s,tag-220);return}
+    if tag>=240 && tag<280 {flow_command(mut s,tag);return}
+    if s.board.kind==1 {map_command(mut s,tag)}
+}

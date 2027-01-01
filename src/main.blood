@@ -1,0 +1,239 @@
+namespace bloodcode
+
+fn startup(mut s: State, args: Vec<str>) needs { Mac, std.sys.Fs } {
+    for arg in args {
+        if arg.starts_with("-") {continue}
+        let pwd = string_of(get(get(cls(c"NSFileManager"),c"defaultManager"),c"currentDirectoryPath"))
+        let path = std.path.normalize(if arg.starts_with("/") {arg.clone()} else {std.path.join(pwd,arg)})
+        let st = try {std.sys.Fs.lstat(path)?} catch {std.sys.IoError {..} => continue}
+        if st.kind is .Dir {s.root = std.path.resolve(path) ?? path.clone()}
+        if st.kind is .File {open_file(mut s,path)}
+    }
+    if s.docs.is_empty() {example(mut s)}
+    if s.root != "" {
+        let root = s.root.clone()
+        project(mut s,root)
+    }
+    mode(mut s,13)
+    focus(s.ui,s.ui.c.view)
+}
+fn new_window(app: u64, home: str, args: Vec<str>) -> State needs { Mac, std.sys.Fs } {
+    let u = shell(app)
+    let s = State{ui:u}
+    s.hub = hub_setup(u,home)
+    board_init(mut s)
+    startup(mut s,args)
+    if s.root.is_empty() && executable(s.hub.lanes[s.hub.active]).is_empty() {detect(mut s.hub,"",true)}
+    show_lane(s.hub,s.root)
+    fit_window(mut s)
+    s
+}
+fn dispose(u: Shell) needs { Mac } {
+    let nc = get(cls(c"NSNotificationCenter"),c"defaultCenter")
+    for observer in [u.text_changes,u.field_changes] {
+        set(nc,c"removeObserver:",observer)
+        do_it(observer,c"release")
+    }
+    do_it(u.win,c"close")
+    do_it(u.win,c"release")
+    do_it(u.inbox,c"release")
+}
+priv fn open_project(mut desk: Vec<State>, index: u64, blank: bool) needs { Mac, std.sys.Fs } {
+    let u = desk[index].ui
+    let root = if blank {""} else {pick(true,false,"",desk[index].root)}
+    if !blank && root == "" {return}
+    let path = if blank {""} else {std.path.resolve(root) ?? root.clone()}
+    if !blank {
+        for k in 0..desk.len() {
+            if desk[k].root == path {switch_project(mut desk,index,k);return}
+        }
+        if desk[index].root == "" && !live(desk[index].hub) {
+            stash(mut desk[index].hub)
+            let kind=desk[index].board.kind
+            return_to_code(mut desk[index])
+            project(mut desk[index],path)
+            mode(mut desk[index],13)
+            show_lane(desk[index].hub,path)
+            if kind!=0 {board_view(mut desk[index],kind)} else {focus(u,u.c.view)}
+            return
+        }
+    }
+    if desk.len() >= 16 {let _ = alert("16 ventanas abiertas","Cierra un proyecto antes de abrir otro.");return}
+    let args = Vec.new<str>()
+    if !blank {args.push(path.clone())}
+    let next = new_window(u.app,desk[index].hub.home,args)
+    let j = desk.len()
+    desk.push(move next)
+    if desk[index].grouped {
+        desk[j].grouped=true
+        switch_project(mut desk,index,j)
+    } else {
+        front(desk[j])
+        if !blank && desk.len() == 2 {arrange(mut desk,j,false)}
+    }
+}
+fn inbox_window(desk: Vec<State>, win: u64) -> u64 {
+    for i in 0..desk.len() {if desk[i].ui.win == win {return i}}
+    0
+}
+fn job_tally(desk: Vec<State>) -> u64 {
+    let n = 0u64
+    for window in desk {n += active_jobs(window.hub); if window.hub.link.probe.running {n+=1}}
+    n
+}
+fn drain_window(mut s: State, menu: u64) needs { Mac, std.sys.Fs } {
+    let u = s.ui
+    if take(u.text_changes) != 0 {
+        changed(mut s)
+        if s.mode == 10 || s.mode == 14 {refresh(mut s)}
+    }
+    if take(u.field_changes) != 0 {filter_input(mut s)}
+    let sender = take(u.inbox)
+    if sender != 0 {dispatch(mut s,get(sender,c"tag"))}
+    if menu != 0 {dispatch(mut s,get(menu,c"tag"))}
+    if s.running {
+        sync_gutter(u.c)
+        status(mut s,false)
+        fit_window(mut s)
+    }
+}
+fn requests(mut desk: Vec<State>) -> bool needs { Mac, std.sys.Fs } {
+    let update = false
+    let i = desk.len()
+    while i > 0 {
+        i -= 1
+        let request = desk[i].request
+        desk[i].request = 0
+        if request == 90 {
+            let k = desk.len()
+            while k > 0 {
+                k -= 1
+                front(desk[k])
+                dispatch(mut desk[k],9)
+                if desk[k].running {return true}
+                dispose(desk[k].ui)
+                let _ = desk.try_remove(k)
+            }
+            return true
+        }
+        if !desk[i].running {
+            if desk[i].grouped && desk.len()>1 {
+                let j=if i+1<desk.len() {i+1} else {i-1}
+                switch_project(mut desk,i,j)
+            }
+            dispose(desk[i].ui)
+            let _ = desk.try_remove(i)
+            if !desk.is_empty() {front(desk[std.num.min(i,desk.len()-1)])}
+            update = true
+        } else if request == 3 || request == 91 {
+            open_project(mut desk,i,request == 91)
+            update = true
+        } else if request==95 {
+            if desk[i].grouped {arrange(mut desk,i,false)}
+            else {
+                for window in mut desk {window.grouped=true}
+                switch_project(mut desk,i,i)
+            }
+            update=true
+        } else if request == 92 || request == 93 {
+            arrange(mut desk,i,request == 93)
+            update = true
+        } else if request == 94 {
+            let j=(i+1)%desk.len()
+            switch_project(mut desk,i,j)
+        } else if request >= 100 && request < 100+desk.len() {
+            switch_project(mut desk,i,request-100)
+        }
+    }
+    update
+}
+
+// AppKit sleeps indefinitely when no agent is running. Poll active jobs in
+// every window even when the user is typing in a different project.
+fn pump(mut desk: Vec<State>, app: u64, menu_inbox: u64) needs { Mac, std.sys.Fs } {
+    let next = sel(c"nextEventMatchingMask:untilDate:inMode:dequeue:")
+    let deadline = get(cls(c"NSDate"),c"distantFuture")
+    let runmode = ns("kCFRunLoopDefaultMode")
+    let clock = get(cls(c"NSProcessInfo"),c"processInfo")
+    let uptime = sel(c"systemUptime")
+    let polled = 0.0
+    while !desk.is_empty() {
+        let pool = make(c"NSAutoreleasePool")
+        let count = job_tally(desk)
+        let until = if count > 0 {Mac.after(cls(c"NSDate"),sel(c"dateWithTimeIntervalSinceNow:"),0.25)} else {deadline}
+        let event = Mac.four(app,next,std.u64.MAX,until,runmode,1)
+        let now = if count > 0 {Mac.scalar(clock,uptime)} else {0.0}
+        let polling = count > 0 && now-polled >= 0.18
+        if polling {
+            for window in mut desk {
+                if window.hub.link.probe.running {local_done(mut window.hub.link)}
+                if live(window.hub) {tick(mut window)}
+                if window.board.kind!=0 && window.board.changed {paint_board(mut window)}
+            }
+            polled = now
+        }
+        let update = false
+        if event != 0 {
+            let key = inbox_window(desk,get(app,c"keyWindow"))
+            let busy = peer_writer(desk,key)
+            desk[key].blocked = busy
+            let handled = get(event,c"type") == 10 && intercept(mut desk[key],event)
+            if !handled {set(app,c"sendEvent:",event)}
+            let active = inbox_window(desk,get(app,c"keyWindow"))
+            let action = take(menu_inbox)
+            for i in 0..desk.len() {
+                let u = desk[i].ui
+                if i != active && get(u.inbox,c"representedObject") == 0 && get(u.text_changes,c"representedObject") == 0 && get(u.field_changes,c"representedObject") == 0 {continue}
+                let writer = peer_writer(desk,i)
+                desk[i].blocked = writer
+                let w = desk[i].seen_w
+                let stage = flow_progress(desk[i].board.flow)
+                let previous = desk[i].hub.active
+                let profile = desk[i].hub.link.preset
+                drain_window(mut desk[i],if i == active {action} else {0})
+                if stage!=flow_progress(desk[i].board.flow) || w != desk[i].seen_w || previous != desk[i].hub.active || profile != desk[i].hub.link.preset {update = true}
+            }
+            if requests(mut desk) {update = true}
+        }
+        if update || count != job_tally(desk) {all_strips(desk)}
+        if polling || event != 0 {do_it(app,c"updateWindows")}
+        do_it(pool,c"drain")
+    }
+}
+pub fn main() {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        let app = get(cls(c"NSApplication"),c"sharedApplication")
+        set(app,c"setActivationPolicy:",0)
+        set(app,c"setAppearance:",one(cls(c"NSAppearance"),c"appearanceNamed:",ns("NSAppearanceNameDarkAqua")))
+        let router = make(c"NSMenuItem")
+        install_menu(app,router)
+        let home = std.sys.Env.var("HOME") ?? ""
+        let args = std.os.args()
+        let desk = Vec.new<State>()
+        let group = Vec.new<str>()
+        let has_folder = false
+        for arg in args {
+            if arg.starts_with("-") {continue}
+            let info = try {std.sys.Fs.lstat(arg)?} catch {std.sys.IoError {..} => continue}
+            if info.kind is .Dir {
+                if has_folder && desk.len() < 15 {
+                    desk.push(new_window(app,home,group))
+                    group = []
+                }
+                has_folder = true
+            }
+            if !(info.kind is .Dir && has_folder && desk.len()>=15 && !group.is_empty()) {group.push(arg.clone())}
+        }
+        desk.push(new_window(app,home,group))
+        do_it(app,c"finishLaunching")
+        for window in desk {front(window)}
+        if desk.len() > 1 {arrange(mut desk,0,false)}
+        all_strips(desk)
+        set(app,c"activateIgnoringOtherApps:",1)
+        do_it(app,c"updateWindows")
+        pump(mut desk,app,router)
+        do_it(router,c"release")
+        do_it(pool,c"drain")
+    }
+}

@@ -1,0 +1,242 @@
+namespace bloodcode
+
+fn line_jump(s: State, line: u64) needs { Mac } {
+    if line >= 1 && line <= s.offsets.len() {
+        jump(s.ui.c,s.offsets[line-1],0)
+        focus(s.ui,s.ui.c.view)
+    }
+}
+fn find_next(s: State, back: bool) needs { Mac } {
+    if s.needle == "" { return }
+    let c = s.ui.c
+    let points = occurrences(s.docs[s.active].text,s.needle,300)
+    if points.is_empty() {return}
+    let current = cursor(c)
+    let n = get(ns(s.needle),c"length")
+    let choice = if back {points[points.len()-1]} else {points[0]}
+    for p in points {
+        if back {
+            if p >= current.start {break}
+            choice = p
+        } else if p >= current.start+current.size {choice = p; break}
+    }
+    jump(c,choice,n)
+    focus(s.ui,c.view)
+}
+fn choose_row(mut s: State, i: u64) -> u64 needs { Mac, std.sys.Fs } {
+    if i >= s.rows.len() {return 0}
+    let r = s.rows[i].clone()
+    match r.action {
+        40 => {
+            if s.expanded.contains(r.path) {let _ = s.expanded.remove(r.path)}
+            else {let _ = s.expanded.insert(r.path)}
+            refresh(mut s)
+        },
+        41 => {
+            let path = std.path.join(s.root,r.path)
+            open_file(mut s,path)
+            if s.docs[s.active].path == path {
+                if r.line > 0 {line_jump(s,r.line)}
+                if s.mode == 13 {draw_rows(s)}
+            }
+        },
+        42 => {return_to_code(mut s);line_jump(s,r.line)},
+        44 => {s.pick_row = i; view_change(mut s,r.line)},
+        43 => {
+            return_to_code(mut s)
+            jump(s.ui.c,r.line,get(ns(s.query),c"length"))
+            focus(s.ui,s.ui.c.view)
+        },
+        _ => return r.action,
+    }
+    0
+}
+fn example(mut s: State) needs { Mac } {
+    let sample = welcome()
+    append_doc(mut s,Doc{name:"inicio.blood",text:sample.clone(),base:sample})
+}
+fn dispatch(mut s: State, raw: u64) needs { Mac, std.sys.Fs } {
+    let u = s.ui
+    let tag = if raw >= 4000 { choose_row(mut s,raw-4000) } else {raw}
+    if tag == 0 {return}
+    if tag>=200 && tag<=219 {tab_command(mut s,tag);refresh(mut s);return}
+    if tag>=220 && tag<1000 {board_command(mut s,tag);return}
+    if tag==6 && s.board.kind!=0 {return_to_code(mut s);return}
+    if (tag >= 90 && tag < 200) || tag == 3 {
+        s.request = tag
+        return
+    }
+    if tag >= 50 && tag < 90 {
+        hub_action(mut s,tag)
+        if s.board.kind==2 && (tag==57 || tag==74 || tag==75 || tag==78 || tag==79 || tag==80 || (tag>=60 && tag<=64)) {s.board.changed=true}
+        return
+    }
+    if tag==10 || tag==11 || tag==12 || tag==32 || tag==5 {return_to_code(mut s)}
+    if tag >= 2000 {close_tab(mut s,tag-2000); refresh(mut s); return}
+    if tag >= 1000 {active_tab(mut s,tag-1000); refresh(mut s); return}
+    match tag {
+        1 => new_doc(mut s),
+        2 => {
+            let name = pick(false,false,"",s.root)
+            open_file(mut s,name)
+        },
+        4 | 5 => {let _ = save(mut s,tag == 5)},
+        6 => { let i = s.active; close_tab(mut s,i) },
+        7 => { s.side_on = !s.side_on; wide(mut s,true); focus(u,if s.board.kind==0 {u.c.view} else {u.win}); return },
+        8 => { s.paths = files(s.root); if s.board.kind==1 {load_map(mut s);paint_board(mut s)} },
+        9 => {
+            for i in 0..s.docs.len() {
+                if dirty(s.docs[i]) {
+                    active_tab(mut s,i)
+                    if !confirm_close(mut s) {return}
+                }
+            }
+            if live(s.hub) && alert("Hay procesos activos","Se solicitará detener las tareas activas antes de salir.","Cancelar","Detener y salir") != 1001 {return}
+            close_job(mut s.hub.link.probe)
+            s.hub.link.key = ""
+            for lane in mut s.hub.lanes {
+                close_job(mut lane.job)
+                release_config(mut lane)
+            }
+            s.running = false
+            return
+        },
+        10 | 13 | 14 | 15 | 16 | 20 => {mode(mut s,tag); return},
+        11 | 12 => {
+            if s.needle.is_empty() {mode(mut s,10)}
+            else {find_next(s,tag == 12)}
+            return
+        },
+        17 | 18 | 19 => {
+            s.zoom = if tag == 19 {14.0} else {std.num.clamp(s.zoom + if tag == 17 {1.0} else {-1.0},10.0,26.0)}
+            let f = font(s.zoom,0.0,true)
+            set(u.c.view,c"setFont:",f)
+            set(u.c.gutter,c"setFont:",f)
+            reink(u.c,s.docs[s.active].text,s.docs[s.active].name)
+            return
+        },
+        21 => {
+            let _ = alert("BloodCode  0.4.0","Editor para Apple Silicon escrito en Blood.\n\n⌘P     Buscar archivo\n⇧⌘F   Buscar en el proyecto\n⌥⌘O   Explorar símbolos\n⌃G     Ir a línea\n⇧⌘P   Ver comandos\n\nUTF-8, hasta 8 MiB por archivo.")
+            return
+        },
+        22 | 23 => {
+            let n = s.docs.len()
+            let next = (s.active + if tag == 22 {1} else {n-1}) % n
+            active_tab(mut s,next)
+        },
+        24 => example(mut s),
+        25 => {
+            let requested = if s.mode == 25 && s.side_on {13u64} else {25u64}
+            mode(mut s,requested)
+            return
+        },
+        30 | 31 => {
+            if get(u.win,c"firstResponder") != u.c.view {
+                let undo_mgr = get(get(u.win,c"firstResponder"),c"undoManager")
+                if tag == 30 {do_it(undo_mgr,c"undo")} else {do_it(undo_mgr,c"redo")}
+                return
+            }
+            undo(mut s,tag == 31)
+        },
+        32 => {
+            if s.query == "" {return}
+            let selection = cursor(u.c)
+            let current = get(u.c.view,c"string")
+            let piece = Mac.piece(current,sel(c"substringWithRange:"),selection)
+            if string_of(piece) == s.query {
+                let repl = field_value(u.replace_btn)
+                focus(u,u.c.view)
+                put(u.c,repl)
+                changed(mut s)
+            }
+            find_next(s,false)
+        },
+        33 | 34 => {
+            if tag == 33 && s.page > 0 {s.page -= 1}
+            if tag == 34 && (s.page+1)*PAGE_SIZE < s.rows.len() {s.page += 1}
+            s.pick_row = s.page*PAGE_SIZE
+            draw_rows(s)
+            return
+        },
+        35 => {focus(u,u.search); return},
+        36 => {let kind = s.mode; s.needle = ""; mode(mut s,kind); return},
+        _ => return,
+    }
+    refresh(mut s)
+}
+fn filter_input(mut s: State) needs { Mac, std.sys.Fs } {
+    let value = field_value(s.ui.search)
+    if value == s.query {return}
+    s.query = value
+    if s.mode == 10 {s.needle = s.query.clone()}
+    refresh(mut s)
+}
+fn intercept(mut s: State, event: u64) -> bool needs { Mac, std.sys.Fs } {
+    let u = s.ui
+    let code = get(event,c"keyCode")
+    let flags = get(event,c"modifierFlags")
+    let first = get(u.win,c"firstResponder")
+    let search = get(u.search,c"currentEditor")
+    let replace = get(u.replace_btn,c"currentEditor")
+    let enter = code == 36 || code == 76
+    if code==48 && flags & 262144 != 0 {
+        dispatch(mut s,if flags & 131072!=0 {23} else {22})
+        return true
+    }
+    if flags & 1048576 != 0 && (flags & 917504)==0 {
+        let nums=[18u64,19u64,20u64,21u64,23u64,22u64,26u64,28u64,25u64]
+        for i in 0..nums.len() {
+            if code==nums[i] {dispatch(mut s,211+i);return true}
+        }
+    }
+    if enter && flags & 1048576 != 0 && s.board.kind==2 && first==s.board.input {
+        dispatch(mut s,242)
+        return true
+    }
+    if enter && flags & 1048576 != 0 {
+        if s.board.kind!=0 && first!=s.hub.prompt {return true}
+        dispatch(mut s,53)
+        return true
+    }
+    if code == 53 {
+        if s.board.kind!=0 {return_to_code(mut s);return true}
+        mode(mut s,13)
+        focus(u,u.c.view)
+        return true
+    }
+    if flags & 1048576 != 0 {
+        if code == 24 {dispatch(mut s,17); return true}
+        return false
+    }
+    if search != 0 && first == search {
+        filter_input(mut s)
+        if enter {
+            if s.mode == 15 && (s.rows.is_empty() || s.rows[0].action != 3) {refresh(mut s,true)}
+            else if !s.rows.is_empty() { let action = s.pick_row+4000; dispatch(mut s,action) }
+            return true
+        }
+        if (code == 125 || code == 126) && !s.rows.is_empty() {
+            if code == 125 { s.pick_row = std.num.min(s.pick_row+1,s.rows.len()-1) }
+            else if s.pick_row > 0 { s.pick_row -= 1 }
+            s.page = s.pick_row/PAGE_SIZE
+            draw_rows(s)
+            let row = get(s.ui.sheet,c"subviews")
+            for i in 0..get(row,c"count") {
+                let obj = one(row,c"objectAtIndex:",i)
+                if get(obj,c"tag") == 4000+s.pick_row {
+                    let _ = Mac.box(obj,sel(c"scrollRectToVisible:"),bounds(obj))
+                    break
+                }
+            }
+            return true
+        }
+        if code == 48 && s.mode == 10 {focus(u,u.replace_btn); return true}
+    }
+    if replace != 0 && first == replace && enter {dispatch(mut s,32); return true}
+    if first == u.c.view && get(first,c"hasMarkedText") == 0 && flags & 917504 == 0 {
+        if code == 48 {put(u.c,"    "); return true}
+        if enter {newline(u.c); return true}
+    }
+    false
+}
+

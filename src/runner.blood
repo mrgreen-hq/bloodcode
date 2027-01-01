@@ -1,0 +1,324 @@
+namespace bloodcode
+
+/// One child and its private capture. Do not clone a live job. Poll from the
+/// event loop, then close before replacing it or when closing the application.
+pub struct Job {
+    output: str = "",
+    error: str = "",
+    running: bool = false,
+    status: i64 = -1,
+    pid: u64 = 0,
+    truncated: bool = false,
+    priv task: u64 = 0,
+    priv capture: i32 = -1,
+    priv observed: u64 = 0,
+}
+
+fn job_size(j: Job) -> u64 {j.observed}
+
+priv fn job_invalid(s: str) -> bool {
+    std.bytes.find_byte(s, 0, s.len(), 0) < s.len()
+}
+
+priv fn job_env_value(env: u64, key: str) -> str needs { Mac } {
+    string_of(one(env, c"objectForKey:", ns(key)))
+}
+
+priv fn job_env_set(env: u64, key: str, value: str) needs { Mac } {
+    let _ = Mac.two(env, sel(c"setObject:forKey:"), ns(value), ns(key))
+}
+
+priv fn job_program(program: str, path: str) -> str needs { Mac } {
+    if program.starts_with("/") { return program.clone() }
+    if program.contains("/") { return "" }
+    let fm = get(cls(c"NSFileManager"), c"defaultManager")
+    for base in path.split(":") {
+        // Never resolve an unqualified binary relative to an open project.
+        if !base.starts_with("/") { continue }
+        let full = std.path.join(base, program)
+        if one(fm, c"isExecutableFileAtPath:", ns(full)) == 1 { return full }
+    }
+    ""
+}
+
+// Open exclusively with owner-only permissions, then unlink *before* spawning.
+// A single descriptor is shared by stdout and stderr. Our reads use pread,
+// so they cannot reposition the child's write cursor or wait for new output.
+priv fn job_capture() -> i32 needs { Mac, std.sys.Fs } fails { std.sys.IoError } {
+    let fm = get(cls(c"NSFileManager"), c"defaultManager")
+    let root = string_of(get(get(fm, c"temporaryDirectory"), c"path"))
+    let (pid, seed) = std.sys.Fs.temp_seed("bloodcode")
+    let path = std.os.temp_name(if root.starts_with("/") { root } else { "/tmp" }, "bloodcode", pid, seed)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNew, 384)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.remove(path)?
+    std.os.into_raw(move fd)
+}
+
+/// Pass argument strings individually. NSTask calls the executable directly,
+/// with stdin closed to interactive input and a per-child environment.
+pub fn launch(program: str, args: Vec<str>, cwd: str, extra_env: Vec<str>) -> Job needs { Mac, std.sys.Fs } {
+    if program.is_empty() || job_invalid(program) || job_invalid(cwd) {
+        return Job { error: "El ejecutable o la carpeta de trabajo no son válidos." }
+    }
+    let argv = get(cls(c"NSMutableArray"), c"array")
+    for arg in args {
+        if job_invalid(arg) { return Job { error: "Un argumento contiene un byte nulo." } }
+        set(argv, c"addObject:", ns(arg))
+    }
+    let process = get(cls(c"NSProcessInfo"), c"processInfo")
+    let env = auto(get(get(process, c"environment"), c"mutableCopy"))
+    let home = job_env_value(env, "HOME")
+    let original = job_env_value(env, "PATH")
+    let path = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    if home.starts_with("/") { path.push(":$home/.local/bin:$home/.cargo/bin:$home/.bun/bin:$home/.npm-global/bin:$home/.opencode/bin:$home/.antigravity/bin") }
+    if !original.is_empty() { path.push(":$original") }
+    job_env_set(env, "PATH", path)
+    if !cwd.is_empty() { job_env_set(env, "PWD", cwd) }
+    for supplied in extra_env {
+        let item = supplied.clone()
+        let sep = std.bytes.find_byte(item, 0, item.len(), '=')
+        if sep == 0 || sep == item.len() || job_invalid(item) {
+            return Job { error: "Se esperaba una variable de entorno con formato CLAVE=valor." }
+        }
+        let key: view str = item[0..sep]
+        let k = key.to_owned()
+        let value: view str = item[sep + 1..item.len()]
+        job_env_set(env, k, value.to_owned())
+    }
+    let binary = job_program(program, job_env_value(env, "PATH"))
+    if binary.is_empty() || one(get(cls(c"NSFileManager"), c"defaultManager"), c"isExecutableFileAtPath:", ns(binary)) == 0 {
+        return Job { error: "No se encontró el ejecutable $program.", status: 127 }
+    }
+    job_start(binary, program, cwd, argv, env, 0)
+}
+
+/// The caller builds a curl config, escaping each value before interpolation.
+/// Only the child reads this anonymous, mode-0600 file. pwrite leaves its
+/// cursor at zero. Close the parent descriptor as soon as NSTask has spawned.
+pub fn launch_http(config: str) -> Job needs { Mac, std.sys.Fs } {
+    if config.is_empty() || job_invalid(config) {
+        return Job { error: "La solicitud HTTP no es válida." }
+    }
+    let raw = job_capture() ?? -1
+    if raw < 0 { return Job { error: "No se pudo preparar la entrada privada." } }
+    let fd = std.os.from_raw(raw)
+    defer std.sys.Fs.close_quiet(move fd)
+    let written = std.sys.Fs.write_at(fd, 0, config) ?? 0
+    if written != config.len() { return Job { error: "No se pudo preparar la solicitud HTTP." } }
+    let input = auto(Mac.two(alloc(c"NSFileHandle"), sel(c"initWithFileDescriptor:closeOnDealloc:"), raw.to_u64(), 0))
+    if input == 0 { return Job { error: "No se pudo abrir la entrada privada." } }
+    let env = get(cls(c"NSMutableDictionary"), c"dictionary")
+    job_env_set(env, "PATH", "/usr/bin:/bin")
+    job_env_set(env, "LC_ALL", "C")
+    let argv = get(cls(c"NSMutableArray"), c"array")
+    // --disable must come first to suppress all automatically discovered curlrc files.
+    for arg in ["--disable", "--config", "-"] { set(argv, c"addObject:", ns(arg)) }
+    job_start("/usr/bin/curl", "curl", "/", argv, env, input)
+}
+
+priv fn job_start(binary: str, program: str, cwd: str, argv: u64, env: u64, input: u64) -> Job needs { Mac, std.sys.Fs } {
+    let raw = job_capture() ?? -1
+    if raw < 0 { return Job { error: "No se pudo crear una captura temporal privada." } }
+    let task = make(c"NSTask")
+    let writer = auto(Mac.two(alloc(c"NSFileHandle"), sel(c"initWithFileDescriptor:closeOnDealloc:"), raw.to_u64(), 0))
+    set(task, c"setExecutableURL:", one(cls(c"NSURL"), c"fileURLWithPath:", ns(binary)))
+    if !cwd.is_empty() {
+        set(task, c"setCurrentDirectoryURL:", one(cls(c"NSURL"), c"fileURLWithPath:", ns(cwd)))
+    }
+    set(task, c"setArguments:", argv)
+    set(task, c"setEnvironment:", env)
+    let null_file = get(cls(c"NSFileHandle"), c"fileHandleWithNullDevice")
+    set(task, c"setStandardInput:", if input == 0 { null_file } else { input })
+    set(task, c"setStandardOutput:", writer)
+    // Curl's option diagnostics can echo private input. Return only its stdout
+    // and numeric status. Ordinary CLI jobs retain their combined output.
+    set(task, c"setStandardError:", if input == 0 { writer } else { null_file })
+    if writer == 0 || one(task, c"launchAndReturnError:", 0) == 0 {
+        do_it(task, c"release")
+        std.sys.Fs.close_quiet(std.os.from_raw(raw))
+        return Job { error: "No se pudo iniciar $program. Revisa la carpeta de trabajo y los permisos.", status: 126 }
+    }
+    Job { running: true, pid: get(task, c"processIdentifier"), task, capture: raw }
+}
+
+priv fn job_tail(fd: std.os.Fd, mut j: Job) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.size(fd)?
+    if size == j.observed { return }
+    let limit = 131072u64
+    let offset = if size > limit { size - limit } else { 0u64 }
+    let data = std.bytes.Bytes.with_capacity(size - offset)
+    let n = std.sys.Fs.read_at(fd, offset, size - offset, mut data)?
+    let raw = data.view_of()
+    let first = 0u64
+    if offset > 0 {
+        while first < n && (raw[first] & 192) == 128 { first = first + 1 }
+    }
+    let text = std.text.from_utf8_lossy(raw[first..n])
+    j.truncated = offset > 0
+    j.output = if offset > 0 { "… [últimos 128 KiB]\n$text" } else { text }
+    j.observed = offset + n
+}
+
+priv fn job_release(mut j: Job) needs { Mac, std.sys.Fs } {
+    if j.task != 0 {
+        do_it(j.task, c"release")
+        j.task = 0
+    }
+    if j.capture >= 0 {
+        std.sys.Fs.close_quiet(std.os.from_raw(j.capture))
+        j.capture = -1
+    }
+}
+
+pub fn poll_job(mut j: Job) needs { Mac, std.sys.Fs } {
+    if j.task == 0 { return }
+    j.running = get(j.task, c"isRunning") != 0
+    if j.capture >= 0 {
+        let fd = std.os.from_raw(j.capture)
+        let outcome = try job_tail(fd, mut j)
+        j.capture = std.os.into_raw(move fd)
+        if outcome.is_err() { j.error = "No se pudo leer la salida del proceso." }
+    }
+    if !j.running {
+        j.status = get(j.task, c"terminationStatus").to_i32().to_i64()
+        if get(j.task, c"terminationReason") == 2 { j.status = 128 + j.status }
+        job_release(mut j)
+    }
+}
+
+pub fn stop_job(mut j: Job) needs { Mac, std.sys.Fs } {
+    if j.task == 0 { return }
+    if get(j.task, c"isRunning") != 0 { do_it(j.task, c"terminate") }
+    poll_job(mut j)
+}
+
+pub fn close_job(mut j: Job) needs { Mac, std.sys.Fs } {
+    if j.running { stop_job(mut j) }
+    job_release(mut j)
+    j.running = false
+}
+
+priv fn settle_runner_job(mut job: Job) needs { Mac, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..200u64 {
+        poll_job(mut job)
+        if !job.running { return }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert !job.running
+}
+test "runner executes argv literally with UTF-8" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        let child = launch("/usr/bin/printf", ["%s", "¡Hola, 🍎!; *"], "/tmp", [])
+        assert child.running && child.pid > 0
+        do_it(pool, c"drain")
+        let drain = make(c"NSAutoreleasePool")
+        settle_runner_job(mut child)
+        assert child.status == 0 && child.output == "¡Hola, 🍎!; *"
+        close_job(mut child)
+        assert !child.running && child.error.is_empty() && child.output == "¡Hola, 🍎!; *"
+        do_it(drain, c"drain")
+    }
+}
+test "runner interrupts sleep" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        let child = launch("/bin/sleep", ["5"], "/tmp", [])
+        assert child.running
+        poll_job(mut child)
+        assert child.running
+        stop_job(mut child)
+        settle_runner_job(mut child)
+        assert child.status == 143
+        close_job(mut child)
+        do_it(pool, c"drain")
+    }
+}
+test "runner catches missing binary and invalid directory" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        let child = launch("/usr/bin/this-cannot-exist-blood-code", [], "/tmp", [])
+        assert !child.running && !child.error.is_empty() && child.status == 127
+        let bad = launch("/bin/echo", ["hello"], "/tmp/no-such-cwd-bloodcode", [])
+        assert !bad.running && !bad.error.is_empty() && bad.status == 126
+        do_it(pool, c"drain")
+    }
+}
+test "runner exposes supplied environment only to child" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        let child = launch("printenv", ["BLOODCODE_TEST_VALUE"], "/tmp", ["BLOODCODE_TEST_VALUE=x=y"])
+        assert child.running
+        settle_runner_job(mut child)
+        assert child.status == 0 && child.output == "x=y\n"
+        do_it(pool, c"drain")
+    }
+}
+test "runner caps large output" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        let child = launch("/usr/bin/printf", ["%0135000d", "42"], "/tmp", [])
+        assert child.running
+        settle_runner_job(mut child)
+        assert child.status == 0 && child.output.ends_with("42")
+        assert child.truncated
+        assert child.output.len() > 131072 && child.output.len() < 131200
+        do_it(pool, c"drain")
+    }
+}
+
+@target(os: "macos")
+test "runner HTTP private stdin and minimal environment, offline null device" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        defer do_it(pool, c"drain")
+        // Explicitly prohibit network protocols. Reading the null device
+        // succeeds with an empty body, leaving only curl's status footer.
+        let child = launch_http("# harmless-test-marker\nsilent\nproto = \"=file\"\nurl = \"file:///dev/null\"\nwrite-out = \"%{response_code}:%{size_download}\"\n")
+        defer close_job(mut child)
+        assert child.running && child.pid != 0
+        let argv = get(child.task, c"arguments")
+        assert get(argv, c"count") == 3
+        assert string_of(one(argv, c"objectAtIndex:", 0)) == "--disable"
+        assert string_of(one(argv, c"objectAtIndex:", 1)) == "--config"
+        assert string_of(one(argv, c"objectAtIndex:", 2)) == "-"
+        let env = get(child.task, c"environment")
+        assert get(env, c"count") == 2
+        assert job_env_value(env, "PATH") == "/usr/bin:/bin"
+        assert job_env_value(env, "LC_ALL") == "C"
+        settle_runner_job(mut child)
+        assert child.status == 0 && child.output == "000:0"
+        assert !child.truncated && !child.output.contains("harmless-test-marker")
+        assert child.error.is_empty()
+    }
+}
+
+@target(os: "macos")
+test "runner HTTP invalid local options never leak to the job" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        defer do_it(pool, c"drain")
+        let bad = launch_http("bloodcode-unknown-option-test-marker\n")
+        defer close_job(mut bad)
+        assert bad.running
+        settle_runner_job(mut bad)
+        assert bad.status != 0 && bad.output.is_empty() && bad.error.is_empty()
+        let rejected = launch_http("test-marker\0version\n")
+        assert !rejected.running && !rejected.error.is_empty()
+        assert !rejected.error.contains("test-marker") && rejected.output.is_empty()
+    }
+}
+
+test "runner keeps stderr and status separate from launch errors" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        let child = launch("/bin/ls", ["/tmp/this-item-does-not-exist-bloodcode-runner"], "/tmp", [])
+        assert child.running
+        settle_runner_job(mut child)
+        assert child.error.is_empty() && child.status != 0
+        assert child.output.contains("this-item-does-not-exist-bloodcode-runner")
+        close_job(mut child)
+        do_it(pool, c"drain")
+    }
+}

@@ -1,0 +1,89 @@
+namespace bloodcode
+
+fn form_field(p: u64, y: f64, hint: str) -> u64 needs { Mac } {
+    let well = panel(p,rect(15.0,y,309.0,33.0),0x242831,8,6.0)
+    input_box(well,rect(9.0,6.0,291.0,20.0),hint)
+}
+fn mcp_setup(mut h: Hub, u: Shell, y: f64) needs { Mac } {
+    let m = panel(h.pane,rect(1.0,0.0,339.0,y),PANEL,18)
+    h.manager = m
+    set(m,c"setHidden:",1)
+    let _ = label(m,rect(16.0,y-36.0,204.0,22.0),"Servidores MCP",TEXT,15.0,0.34,8)
+    let _ = pill(m,u.inbox,71,rect(226.0,y-38.0,96.0,27.0),"Nuevo  +",0x2F343E,TEXT,8)
+    let picker = view(c"NSPopUpButton",m,rect(11.0,y-83.0,316.0,31.0),8)
+    target(picker,u.inbox,70)
+    h.mcp_list = picker
+    let _ = label(m,rect(16.0,y-115.0,293.0,18.0),"NOMBRE",FAINT,10.5,0.36,8)
+    h.server_name = form_field(m,y-153.0,"Ej. documentos")
+    let _ = label(m,rect(16.0,y-183.0,297.0,18.0),"EJECUTABLE LOCAL O URL",FAINT,10.5,0.36,8)
+    h.server_address = form_field(m,y-220.0,"/ruta/absoluta o https://…")
+    let _ = label(m,rect(16.0,y-251.0,307.0,18.0),"ARGUMENTOS LOCALES  ·  UNO POR LÍNEA",FAINT,10.5,0.36,8)
+    h.server_args = box_text(m,rect(15.0,y-346.0,309.0,89.0),true,8,0x232630,true)
+    set(h.server_args,c"setAccessibilityLabel:",ns("Argumentos del servidor"))
+    h.toggle = switch_box(m,rect(15.0,y-380.0,306.0,24.0),"Habilitar para tareas de edición")
+    set(h.toggle,c"setAutoresizingMask:",8)
+    h.remove = pill(m,u.inbox,73,rect(15.0,y-425.0,87.0,31.0),"Eliminar",0x2C2630,RED,8)
+    let _ = pill(m,u.inbox,72,rect(112.0,y-425.0,212.0,31.0),"Guardar servidor",0xCB3D58,0xFFFFFF,8)
+    h.server_status = label(m,rect(16.0,y-456.0,306.0,18.0),"",0x8ED7B8,12.0,0.15,8)
+    let _ = label(m,rect(16.0,y-483.0,306.0,19.0),"Solo programas y servidores de confianza.",FAINT,11.5,0.0,8)
+    let _ = label(m,rect(16.0,y-502.0,306.0,19.0),"Sin claves ni tokens. Antigravity usa su registro.",FAINT,11.5,0.0,8)
+    let _ = pill(m,u.inbox,51,rect(14.0,12.0,310.0,28.0),"Volver a agentes",0x282E37,TEXT)
+}
+fn server_form(mut h: Hub, i: u64) needs { Mac } {
+    h.current_server = i
+    let picker = h.mcp_list
+    do_it(picker,c"removeAllItems")
+    for server in h.servers {
+        let status = if server.enabled {"Activo"} else {"Inactivo"}
+        set(picker,c"addItemWithTitle:",ns("${server.name}    ·    $status"))
+    }
+    set(picker,c"addItemWithTitle:",ns("Nuevo servidor…"))
+    set(picker,c"selectItemAtIndex:",i)
+    let found = i < h.servers.len()
+    let server = if found {h.servers[i].clone()} else { Server {name:"",command:"",args:[],enabled:false} }
+    set(h.server_name,c"setStringValue:",ns(server.name))
+    set(h.server_address,c"setStringValue:",ns(server.command))
+    set(h.server_args,c"setString:",ns(std.text.join(server.args,"\n")))
+    set(h.toggle,c"setState:",if server.enabled {1} else {0})
+    set(h.remove,c"setEnabled:",if found {1} else {0})
+    set(h.server_status,c"setStringValue:",ns("${enabled_count(h)} activos en BloodCode"))
+}
+fn server_action(mut h: Hub, tag: u64) needs { Mac, std.sys.Fs } {
+    if tag == 70 {let idx = get(h.mcp_list,c"indexOfSelectedItem"); server_form(mut h,idx); return}
+    if tag == 71 {let n = h.servers.len(); server_form(mut h,n); return}
+    let latest = servers_load(h.registry)
+    if std.json.encode(latest) != std.json.encode(h.servers) {
+        let _ = alert("El registro cambió en otra ventana","Vuelve a abrir MCP antes de guardar para conservar los cambios más recientes.")
+        return
+    }
+    let items = h.servers.clone()
+    let i = h.current_server
+    if tag == 73 && i < items.len() {
+        if alert("¿Eliminar ${items[i].name}?","Se quitará del registro de BloodCode.","Cancelar","Eliminar") != 1001 {return}
+        let _ = items.try_remove(i)
+    } else if tag == 72 {
+        let args = Vec.new<str>()
+        let raw = string_of(get(h.server_args,c"string"))
+        for line in raw.lines() {if !line.is_empty() {args.push(line.clone())}}
+        let server = Server{name:field_value(h.server_name).trim(),command:field_value(h.server_address).trim(),
+                         args,enabled:get(h.toggle,c"state") == 1}
+        let err = validate_server(server)
+        if err != "" {let _ = alert("Revisa los datos del MCP",err); return}
+        if server.enabled && server.command.starts_with("/") {
+            let fm = get(cls(c"NSFileManager"),c"defaultManager")
+            if one(fm,c"isExecutableFileAtPath:",ns(server.command)) != 1 {
+                let _ = alert("No se puede iniciar","Verifica la ruta del ejecutable o guarda el servidor inactivo.")
+                return
+            }
+        }
+        if i < items.len() {items[i] = server} else {items.push(move server)}
+    } else {return}
+    if h.home.is_empty() {let _ = alert("No se pudo guardar","No se encontró el directorio personal."); return}
+    let err = servers_save(h.registry,items)
+    if err != "" {let _ = alert("No se guardó el registro",err); return}
+    h.servers = items
+    let idx = std.num.min(i,h.servers.len())
+    server_form(mut h,idx)
+    set(h.server_status,c"setStringValue:",ns(if tag == 73 {"Servidor eliminado"} else {"Configuración guardada"}))
+}
+

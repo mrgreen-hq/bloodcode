@@ -1,0 +1,7 @@
+.DS_Store
+/build/
+/icon/BloodCode.icns
+/.blood/
+*.zip
+.env
+.env.*

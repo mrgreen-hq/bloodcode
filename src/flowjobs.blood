@@ -1,0 +1,237 @@
+namespace bloodcode
+
+// Each running lane owns at most one step in its window's flow. A normal
+// task, canceled confirmation or failed launch must never advance a flow.
+priv fn flow_attach(mut f: Flow, mut lane: Lane, id: u64, index: u64, root: str) -> bool {
+    if index >= f.steps.len() || f.steps[index].agent != id || lane.flow_step != 99 ||
+       root.is_empty() || lane.folder != root || lane.version || lane.stopped ||
+       !lane.job.running || lane.editing != f.steps[index].edit { return false }
+    if !phase_start(mut f, index) { return false }
+    let model=lane.model.trim()
+    f.steps[index].client=if model.is_empty() {lane.provider.name.clone()} else {"${lane.provider.name} · $model"}
+    lane.flow_step = index
+    true
+}
+
+priv fn flow_notice(f: Flow, index: u64) -> str {
+    let title = f.steps[index].title
+    let text = "Flujo · $title\nSe enviará el objetivo del flujo."
+    if index == 2 || (!f.parallel && index == 1) {
+        text.push(" También se compartirán respuestas de fases previas (hasta 16 kB por fase), que pueden incluir código o nombres de archivos.")
+    }
+    text.push("\n\n")
+    text
+}
+
+fn run_phase(mut s: State, index: u64) needs { Mac, std.sys.Fs } {
+    if index >= s.board.flow.steps.len() || s.board.flow.steps[index].state != 1 { return }
+    let id = s.board.flow.steps[index].agent
+    if id > 4 || s.hub.lanes.len() != 5 || s.hub.active >= 5 || s.active >= s.docs.len() { return }
+    if s.root.is_empty() {
+        let _ = alert("Elige un proyecto", "Abre una carpeta con ⇧⌘O antes de ejecutar una fase.")
+        return
+    }
+    if s.hub.lanes[id].job.running || s.hub.lanes[id].flow_step != 99 {
+        let _ = alert("Agente ocupado", "Espera a que termine su tarea o asigna esta fase a otro agente.")
+        return
+    }
+    let prompt = phase_prompt(s.board.flow, index)
+    if prompt.is_empty() { return }
+    let notice = flow_notice(s.board.flow, index)
+    let edit = s.board.flow.steps[index].edit
+    hub_action(mut s, 60 + id)
+    if s.hub.active != id || (id == 4 && !s.hub.link.ready) { return }
+
+    // hub_action stashed the user's previous draft. Only the phase prompt
+    // is authorized here. The API's edit checkbox enables document tools.
+    let draft = s.hub.lanes[id].prompt.clone()
+    set(s.hub.prompt, c"setString:", ns(prompt))
+    set(s.hub.context, c"setState:", 0)
+    set(s.hub.edit, c"setState:", if edit { 1 } else { 0 })
+    begin_job(mut s, false, notice)
+    set(s.hub.edit, c"setState:", 0)
+    set(s.hub.context, c"setState:", 0)
+    set(s.hub.prompt, c"setString:", ns(draft))
+    s.hub.lanes[id].prompt = move draft
+    if !s.hub.lanes[id].job.running { return }
+    if !flow_attach(mut s.board.flow, mut s.hub.lanes[id], id, index, s.root) {
+        tick(mut s, true, id)
+        return
+    }
+    s.board.changed = true
+}
+
+fn stop_phase(mut s: State, index: u64) needs { Mac, std.sys.Fs } {
+    if index >= s.board.flow.steps.len() || s.board.flow.steps[index].state != 2 { return }
+    let id = s.board.flow.steps[index].agent
+    if id > 4 || id >= s.hub.lanes.len() || s.hub.lanes[id].flow_step != index { return }
+    // Explicit target keeps the other reviewer and the active draft intact.
+    tick(mut s, true, id)
+}
+
+// List relative names observed during the edit. No patch data is forwarded.
+priv fn flow_edited(output: str, changes: ChangeSet) -> str {
+    if changes.items.is_empty() { return output.clone() }
+    let msg = "Archivos con cambios observados durante la fase"
+    let n = 0u64
+    for item in changes.items {
+        if n >= 24 || msg.len() + item.path.len() > 2400 { break }
+        msg.push("\n• ${item.path}")
+        n += 1
+    }
+    if changes.partial || n < changes.items.len() { msg.push("\n[lista parcial]") }
+    msg.push("\n\n$output")
+    msg
+}
+
+priv fn flow_collect(mut b: Board, mut lanes: Vec<Lane>, root: str, changes: ChangeSet) {
+    for id in 0..lanes.len() {
+        let index = lanes[id].flow_step
+        if index == 99 || lanes[id].job.running { continue }
+        lanes[id].flow_step = 99
+        if index >= b.flow.steps.len() || b.flow.steps[index].agent != id ||
+           b.flow.steps[index].state != 2 { continue }
+        let lane = lanes[id]
+        let ok = !lane.stopped && !lane.version && !root.is_empty() && lane.folder == root &&
+                 lane.editing == b.flow.steps[index].edit && lane.job.status == 0 && lane.job.error.is_empty()
+        if ok && lane.editing {
+            phase_end(mut b.flow, index, true, flow_edited(lane.job.output, changes))
+        } else {
+            phase_end(mut b.flow, index, ok, lane.job.output)
+        }
+        b.changed = true
+    }
+}
+
+// Run after tick has normalized API output and taken the writer's snapshot.
+fn flow_completions(mut s: State) {
+    flow_collect(mut s.board, mut s.hub.lanes, s.root, s.changes)
+}
+
+priv fn flow_fixtures() -> Vec<Lane> {
+    let lanes = Vec.new<Lane>()
+    for i in 0..5u64 {
+        lanes.push(Lane { provider: Provider { name: "test $i", path: "", hint: "" }, folder: "/test" })
+    }
+    lanes
+}
+
+test "flow links only new jobs and ignores unrelated and late completions" {
+    let b = Board { flow: new_flow("Vigilar", true, [0, 4, 2]) }
+    let lanes = flow_fixtures()
+    let changes = ChangeSet {}
+    assert !flow_attach(mut b.flow, mut lanes[0], 0, 0, "/test")
+    assert lanes[0].flow_step == 99 && b.flow.steps[0].state == 1
+    lanes[0].job.running = true
+    lanes[4].job.running = true
+    assert !flow_attach(mut b.flow, mut lanes[0], 0, 0, "/otro")
+    assert flow_attach(mut b.flow, mut lanes[0], 0, 0, "/test")
+    assert flow_attach(mut b.flow, mut lanes[4], 4, 1, "/test")
+    lanes[2].job = Job { status: 0, output: "ajeno" }
+    flow_collect(mut b, mut lanes, "/test", changes)
+    assert !b.changed && b.flow.steps[0].state == 2 && lanes[4].flow_step == 1
+    lanes[4].job = Job { status: 0, output: "API" }
+    flow_collect(mut b, mut lanes, "/test", changes)
+    assert b.changed && lanes[4].flow_step == 99 && b.flow.steps[1].answer == "API"
+    assert b.flow.steps[2].state == 0 && lanes[0].flow_step == 0
+    lanes[0].job = Job { status: 0, output: "CLI" }
+    flow_collect(mut b, mut lanes, "/test", changes)
+    assert b.flow.steps[2].state == 1 && lanes[0].flow_step == 99
+    assert !phase_prompt(b.flow, 2).contains("ajeno")
+    assert !flow_notice(b.flow, 1).contains("respuestas") && flow_notice(b.flow, 2).contains("respuestas")
+    b.changed = false
+    lanes[4].job.output = "reemplazo"
+    flow_collect(mut b, mut lanes, "/test", changes)
+    assert !b.changed && b.flow.steps[1].answer == "API"
+}
+
+test "flow cancels and rejects failed, mismatched or unreadable results" {
+    for failure in 0..5u64 {
+        let b = Board { flow: new_flow("Prueba", false, [0, 1, 2]) }
+        let lanes = flow_fixtures()
+        lanes[0].job.running = true
+        assert flow_attach(mut b.flow, mut lanes[0], 0, 0, "/test")
+        lanes[0].job = Job { status: 0, output: "dato privado" }
+        if failure == 0 { lanes[0].stopped = true }
+        if failure == 1 { lanes[0].job.status = 1 }
+        if failure == 2 { lanes[0].job.error = "lectura" }
+        if failure == 3 { lanes[0].folder = "/otro" }
+        if failure == 4 { lanes[0].version = true }
+        flow_collect(mut b, mut lanes, "/test", ChangeSet {})
+        assert b.changed && b.flow.steps[0].state == 4 && b.flow.steps[1].state == 0
+        assert lanes[0].flow_step == 99 && b.flow.steps[0].answer.is_empty()
+    }
+}
+
+test "flow shares changed filenames from a successful writer without patches" {
+    let b = Board { flow: new_flow("Actualizar", false, [0, 1, 2]) }
+    let lanes = flow_fixtures()
+    assert phase_start(mut b.flow, 0)
+    phase_end(mut b.flow, 0, true, "Plan")
+    assert flow_notice(b.flow, 1).contains("respuestas")
+    lanes[1].job.running = true
+    assert !flow_attach(mut b.flow, mut lanes[1], 1, 1, "/test")
+    lanes[1].editing = true
+    assert flow_attach(mut b.flow, mut lanes[1], 1, 1, "/test")
+    lanes[1].job = Job { status: 0 }
+    let changes = ChangeSet { partial: true,
+        items: [FileChange { path: "src/visión.blood", label: "Creado", patch: "contenido privado" }] }
+    flow_collect(mut b, mut lanes, "/test", changes)
+    let prompt = phase_prompt(b.flow, 2)
+    assert b.flow.steps[2].state == 1 && prompt.contains("visión.blood")
+    assert prompt.contains("lista parcial") && !prompt.contains("contenido privado")
+}
+
+test "flow collects two offline processes by lane even with reversed polling order" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        defer do_it(pool, c"drain")
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let b = Board { flow: new_flow("Prueba local", true, [1, 0, 2]) }
+        let lanes = flow_fixtures()
+        for id in 0..2u64 {
+            lanes[id].folder = dir.path().clone()
+            lanes[id].job = launch("/bin/echo", ["prueba-$id"], dir.path(), [])
+            assert flow_attach(mut b.flow, mut lanes[id], id, 1 - id, dir.path())
+        }
+        for id in [1u64, 0u64] {
+            settle_runner_job(mut lanes[id].job)
+            flow_collect(mut b, mut lanes, dir.path(), ChangeSet {})
+            close_job(mut lanes[id].job)
+        }
+        assert b.flow.steps[0].answer.trim() == "prueba-1"
+        assert b.flow.steps[1].answer.trim() == "prueba-0"
+        assert b.flow.steps[2].state == 1
+    }
+}
+
+test "flow progress reflects retries and invalidates only downstream results" {
+    let f=new_flow("Auditar",true,[0u64,1u64,2u64])
+    assert flow_progress(Flow{})==""
+    assert phase_start(mut f,0) && phase_start(mut f,1)
+    phase_end(mut f,0,true,"A")
+    phase_end(mut f,1,false,"Error transitorio")
+    assert flow_progress(f).contains("1/3 !")
+    assert phase_retry(mut f,1) && phase_start(mut f,1)
+    phase_end(mut f,1,true,"B")
+    assert phase_start(mut f,2)
+    phase_end(mut f,2,true,"AB")
+    assert flow_progress(f).contains("3/3")
+    assert phase_retry(mut f,0) && flow_progress(f).contains("1/3")
+    assert f.steps[1].answer=="B" && f.steps[2].answer==""
+}
+
+test "flow retains the actual client and model after a provider switch" {
+    let lanes=flow_fixtures()
+    let b=Board{flow:new_flow("Analizar",true,[4u64,0u64,1u64])}
+    lanes[4].provider.name="Local"
+    lanes[4].model="modelo-A"
+    lanes[4].job.running=true
+    assert flow_attach(mut b.flow,mut lanes[4],4,0,"/test")
+    lanes[4].job=Job{status:0,output:"ok"}
+    flow_collect(mut b,mut lanes,"/test",ChangeSet{})
+    lanes[4].model="modelo-B"
+    assert b.flow.steps[0].client=="Local · modelo-A"
+    assert phase_retry(mut b.flow,0) && b.flow.steps[0].client==""
+}

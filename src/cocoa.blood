@@ -1,0 +1,264 @@
+namespace bloodcode
+
+// Each typed call uses the signature of its AppKit selector on Darwin arm64.
+// Objects remain owned by the window, a document, or the event's autorelease pool.
+@repr(C) @derive(Copy)
+struct Rect { x: f64, y: f64, w: f64, h: f64 }
+@repr(C) @derive(Copy)
+struct Pair { x: f64, y: f64 }
+@repr(C) @derive(Copy)
+struct Span { start: u64, size: u64 }
+
+extern service Mac {
+    fn class_of(name: std.ffi.CStr) -> u64 = "objc_getClass"
+    fn sel(name: std.ffi.CStr) -> u64 = "sel_registerName"
+    fn call(obj: u64, op: u64) -> u64 = "objc_msgSend"
+    fn one(obj: u64, op: u64, a: u64) -> u64 = "objc_msgSend"
+    fn two(obj: u64, op: u64, a: u64, b: u64) -> u64 = "objc_msgSend"
+    fn three(obj: u64, op: u64, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend"
+    fn four(obj: u64, op: u64, a: u64, b: u64, c: u64, d: u64) -> u64 = "objc_msgSend"
+    fn none(obj: u64, op: u64) = "objc_msgSend"
+    fn set(obj: u64, op: u64, val: u64) = "objc_msgSend"
+    fn from_bytes(obj: u64, op: u64, @ptr data: [u8], len: u64, encoding: u64) -> u64 = "objc_msgSend"
+    fn string(obj: u64, op: u64) -> Option<std.ffi.CStr> = "objc_msgSend"
+    fn rect(obj: u64, op: u64) -> Rect = "objc_msgSend"
+    fn box(obj: u64, op: u64, move frame: Rect) -> u64 = "objc_msgSend"
+    fn resize(obj: u64, op: u64, move frame: Rect, display: bool) = "objc_msgSend"
+    fn position(obj: u64, op: u64, move frame: Rect) = "objc_msgSend"
+    fn sized(obj: u64, op: u64, move at: Pair) -> u64 = "objc_msgSend"
+    fn bezier(obj: u64, op: u64, move end: Pair, move a: Pair, move b: Pair) = "objc_msgSend"
+    fn point(obj: u64, op: u64, move at: Pair) = "objc_msgSend"
+    fn piece(obj: u64, op: u64, move span: Span) -> u64 = "objc_msgSend"
+    fn span(obj: u64, op: u64) -> Span = "objc_msgSend"
+    fn insert(obj: u64, op: u64, text: u64, move span: Span) = "objc_msgSend"
+    fn size_of(obj: u64, op: u64) -> Pair = "objc_msgSend"
+    fn range(obj: u64, op: u64, move span: Span) = "objc_msgSend"
+    fn del(obj: u64, op: u64, key: u64, move span: Span) = "objc_msgSend"
+    fn add(obj: u64, op: u64, key: u64, val: u64, move span: Span) = "objc_msgSend"
+    fn number(obj: u64, op: u64, val: f64) = "objc_msgSend"
+    fn after(obj: u64, op: u64, seconds: f64) -> u64 = "objc_msgSend"
+    fn scalar(obj: u64, op: u64) -> f64 = "objc_msgSend"
+    fn font(obj: u64, op: u64, size: f64, weight: f64) -> u64 = "objc_msgSend"
+    fn color(obj: u64, op: u64, r: f64, g: f64, b: f64, a: f64) -> u64 = "objc_msgSend"
+    fn window(obj: u64, op: u64, move frame: Rect, style: u64, backing: u64, delayed: bool) -> u64 = "objc_msgSend"
+}
+fn cls(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.class_of(name) }
+fn sel(name: std.ffi.CStr) -> u64 needs { Mac } { Mac.sel(name) }
+fn get(o: u64, k: std.ffi.CStr) -> u64 needs { Mac } { Mac.call(o, sel(k)) }
+fn one(o: u64, k: std.ffi.CStr, x: u64) -> u64 needs { Mac } { Mac.one(o, sel(k), x) }
+fn set(o: u64, k: std.ffi.CStr, x: u64) needs { Mac } { Mac.set(o, sel(k), x) }
+fn do_it(o: u64, k: std.ffi.CStr) needs { Mac } { Mac.none(o, sel(k)) }
+fn alloc(k: std.ffi.CStr) -> u64 needs { Mac } { get(cls(k), c"alloc") }
+fn make(k: std.ffi.CStr) -> u64 needs { Mac } { get(cls(k), c"new") }
+fn auto(o: u64) -> u64 needs { Mac } { get(o, c"autorelease") }
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect { Rect { x, y, w, h } }
+fn ns(s: str) -> u64 needs { Mac } {
+    if s.is_empty() { return get(cls(c"NSString"), c"string") }
+    auto(Mac.from_bytes(alloc(c"NSString"), sel(c"initWithBytes:length:encoding:"), s, s.len(), 4))
+}
+fn string_of(obj: u64) -> str needs { Mac } {
+    if obj == 0 { return "" }
+    let .Some(data) = Mac.string(obj, sel(c"UTF8String")) else { return "" }
+    data.to_str() ?? ""
+}
+
+fn color(ink: u64) -> u64 needs { Mac } {
+    Mac.color(cls(c"NSColor"), sel(c"colorWithSRGBRed:green:blue:alpha:"),
+        ((ink / 65536) % 256).to_f64() / 255.0, ((ink / 256) % 256).to_f64() / 255.0,
+        (ink % 256).to_f64() / 255.0, 1.0)
+}
+fn font(size: f64, weight: f64 = 0.0, mono: bool = false) -> u64 needs { Mac } {
+    let kind = if mono { sel(c"monospacedSystemFontOfSize:weight:") } else { sel(c"systemFontOfSize:weight:") }
+    Mac.font(cls(c"NSFont"), kind, size, weight)
+}
+fn locate(o: u64, f: Rect) needs { Mac } { Mac.position(o, sel(c"setFrame:"), f) }
+fn bounds(o: u64) -> Rect needs { Mac } { Mac.rect(o, sel(c"bounds")) }
+fn view(name: std.ffi.CStr, parent: u64, f: Rect, mask: u64 = 0) -> u64 needs { Mac } {
+    let o = auto(Mac.box(alloc(name), sel(c"initWithFrame:"), f))
+    set(o, c"setAutoresizingMask:", mask)
+    if parent != 0 { set(parent, c"addSubview:", o) }
+    o
+}
+fn paint(v: u64, ink: u64, radius: f64 = 0.0) needs { Mac } {
+    set(v, c"setWantsLayer:", 1)
+    let layer = get(v, c"layer")
+    set(layer, c"setBackgroundColor:", get(color(ink), c"CGColor"))
+    Mac.number(layer,sel(c"setCornerRadius:"),radius)
+}
+fn panel(p: u64, f: Rect, ink: u64, mask: u64 = 0, radius: f64 = 0.0) -> u64 needs { Mac } {
+    let v = view(c"NSView",p,f,mask)
+    paint(v,ink,radius)
+    v
+}
+fn label(p: u64, f: Rect, title: str, ink: u64, size: f64, weight: f64 = 0.0, mask: u64 = 0) -> u64 needs { Mac } {
+    let o = one(cls(c"NSTextField"),c"labelWithString:",ns(title))
+    locate(o,f)
+    set(o,c"setTextColor:",color(ink))
+    set(o,c"setFont:",font(size,weight))
+    set(o,c"setAutoresizingMask:",mask)
+    set(o,c"setLineBreakMode:",4)
+    set(o,c"setMaximumNumberOfLines:",1)
+    set(p,c"addSubview:",o)
+    o
+}
+// A native target stores the event sender until the Blood event loop drains it.
+// No global mutable state or background polling is needed.
+fn target(o: u64, inbox: u64, tag: u64) needs { Mac } {
+    set(o,c"setTag:",tag)
+    set(o,c"setTarget:",inbox)
+    set(o,c"setAction:",sel(c"setRepresentedObject:"))
+}
+fn symbol(name: str, help: str) -> u64 needs { Mac } {
+    Mac.two(cls(c"NSImage"),sel(c"imageWithSystemSymbolName:accessibilityDescription:"),ns(name),ns(help))
+}
+fn button(p: u64, inbox: u64, tag: u64, f: Rect, name: str, help: str, ink: u64, mask: u64 = 0) -> u64 needs { Mac } {
+    let o = view(c"NSButton",p,f,mask)
+    set(o,c"setBordered:",0)
+    set(o,c"setTitle:",ns(""))
+    set(o,c"setImage:",symbol(name,help))
+    set(o,c"setImagePosition:",1)
+    set(o,c"setContentTintColor:",color(ink))
+    set(o,c"setToolTip:",ns(help))
+    set(o,c"setAccessibilityLabel:",ns(help))
+    set(o,c"setFocusRingType:",1)
+    target(o,inbox,tag)
+    o
+}
+fn text_button(p: u64, inbox: u64, tag: u64, f: Rect, title: str, ink: u64, size: f64, weight: f64 = 0.0) -> u64 needs { Mac } {
+    let o = view(c"NSButton",p,f)
+    set(o,c"setBordered:",0)
+    set(o,c"setTitle:",ns(title))
+    set(o,c"setAlignment:",0)
+    set(o,c"setFont:",font(size,weight))
+    set(o,c"setContentTintColor:",color(ink))
+    set(o,c"setLineBreakMode:",4)
+    set(o,c"setFocusRingType:",1)
+    target(o,inbox,tag)
+    o
+}
+fn clear(p: u64) needs { Mac } { set(p,c"setSubviews:",get(cls(c"NSArray"),c"array")) }
+fn observe(inbox: u64, event: str, obj: u64) needs { Mac } {
+    let nc = get(cls(c"NSNotificationCenter"),c"defaultCenter")
+    let _ = Mac.four(nc,sel(c"addObserver:selector:name:object:"),inbox,sel(c"setRepresentedObject:"),ns(event),obj)
+}
+fn take(inbox: u64) -> u64 needs { Mac } {
+    let sender = get(inbox,c"representedObject")
+    if sender != 0 { set(inbox,c"setRepresentedObject:",0) }
+    sender
+}
+fn alert(title: str, info: str, first: str = "Aceptar", second: str = "", third: str = "") -> u64 needs { Mac } {
+    let dialog = auto(make(c"NSAlert"))
+    set(dialog,c"setMessageText:",ns(title))
+    set(dialog,c"setInformativeText:",ns(info))
+    for item in [first.clone(),second.clone(),third.clone()] {
+        if !item.is_empty() { set(dialog,c"addButtonWithTitle:",ns(item)) }
+    }
+    get(dialog,c"runModal")
+}
+priv fn pick(folder: bool, save: bool, name: str, root: str) -> str needs { Mac } {
+    let p = if save { get(cls(c"NSSavePanel"),c"savePanel") } else { get(cls(c"NSOpenPanel"),c"openPanel") }
+    if save {
+        set(p,c"setNameFieldStringValue:",ns(name))
+        set(p,c"setCanCreateDirectories:",1)
+    } else {
+        set(p,c"setCanChooseFiles:",if folder {0} else {1})
+        set(p,c"setCanChooseDirectories:",if folder {1} else {0})
+    }
+    if !root.is_empty() { set(p,c"setDirectoryURL:",one(cls(c"NSURL"),c"fileURLWithPath:",ns(root))) }
+    if get(p,c"runModal") != 1 { return "" }
+    string_of(get(get(p,c"URL"),c"path"))
+}
+fn menu(parent: u64, name: str) -> u64 needs { Mac } {
+    let m = auto(one(alloc(c"NSMenu"),c"initWithTitle:",ns(name)))
+    let top = auto(make(c"NSMenuItem"))
+    set(top,c"setTitle:",ns(name))
+    set(top,c"setSubmenu:",m)
+    set(parent,c"addItem:",top)
+    m
+}
+fn entry(m: u64, inbox: u64, tag: u64, title: str, key: str, mask: u64 = 1048576) needs { Mac } {
+    let item = auto(Mac.three(alloc(c"NSMenuItem"),sel(c"initWithTitle:action:keyEquivalent:"),ns(title),0,ns(key)))
+    target(item,inbox,tag)
+    set(item,c"setKeyEquivalentModifierMask:",mask)
+    set(m,c"addItem:",item)
+}
+fn standard(m: u64, title: str, key: str, op: std.ffi.CStr, mask: u64 = 1048576) needs { Mac } {
+    let item = auto(Mac.three(alloc(c"NSMenuItem"),sel(c"initWithTitle:action:keyEquivalent:"),ns(title),sel(op),ns(key)))
+    set(item,c"setKeyEquivalentModifierMask:",mask)
+    set(m,c"addItem:",item)
+}
+fn separator(m: u64) needs { Mac } { set(m,c"addItem:",get(cls(c"NSMenuItem"),c"separatorItem")) }
+fn install_menu(app: u64, inbox: u64) needs { Mac } {
+    let main_menu = auto(make(c"NSMenu"))
+    let first = menu(main_menu,"BloodCode")
+    entry(first,inbox,21,"Acerca de BloodCode","")
+    separator(first)
+    standard(first,"Ocultar BloodCode","h",c"hide:")
+    entry(first,inbox,90,"Salir de BloodCode","q")
+    let file = menu(main_menu,"Archivo")
+    entry(file,inbox,1,"Nuevo archivo","n")
+    entry(file,inbox,2,"Abrir archivo…","o")
+    entry(file,inbox,3,"Abrir proyecto en paralelo…","o",1179648)
+    entry(file,inbox,91,"Nueva ventana de proyecto","n",1179648)
+    entry(file,inbox,9,"Cerrar proyecto","w",1179648)
+    separator(file)
+    entry(file,inbox,4,"Guardar","s")
+    entry(file,inbox,5,"Guardar como…","s",1179648)
+    entry(file,inbox,6,"Cerrar pestaña","w")
+    entry(file,inbox,205,"Nueva pestaña","t")
+    entry(file,inbox,203,"Reabrir pestaña cerrada","t",1179648)
+    entry(file,inbox,200,"Fijar o soltar pestaña","p",1572864)
+    entry(file,inbox,201,"Mover pestaña a la izquierda","[",1572864)
+    entry(file,inbox,202,"Mover pestaña a la derecha","]",1572864)
+    entry(file,inbox,204,"Cerrar las otras pestañas sin fijar","")
+    let edit = menu(main_menu,"Editar")
+    entry(edit,inbox,30,"Deshacer","z")
+    entry(edit,inbox,31,"Rehacer","z",1179648)
+    separator(edit)
+    standard(edit,"Cortar","x",c"cut:")
+    standard(edit,"Copiar","c",c"copy:")
+    standard(edit,"Pegar","v",c"paste:")
+    standard(edit,"Seleccionar todo","a",c"selectAll:")
+    separator(edit)
+    entry(edit,inbox,10,"Buscar y reemplazar…","f")
+    entry(edit,inbox,11,"Siguiente coincidencia","g")
+    entry(edit,inbox,12,"Anterior coincidencia","g",1179648)
+    let go = menu(main_menu,"Ir")
+    entry(go,inbox,13,"Abrir rápido","p")
+    entry(go,inbox,14,"Símbolos del archivo","o",1572864)
+    entry(go,inbox,15,"Buscar en proyecto","f",1179648)
+    entry(go,inbox,16,"Ir a línea…","g",262144)
+    entry(go,inbox,22,"Siguiente pestaña","]",1179648)
+    entry(go,inbox,23,"Pestaña anterior","[",1179648)
+    let display = menu(main_menu,"Ver")
+    entry(display,inbox,220,"Código","e",1572864)
+    entry(display,inbox,221,"Grafo del proyecto","g",1572864)
+    entry(display,inbox,222,"Flujo de agentes","a",1572864)
+    separator(display)
+    entry(display,inbox,95,"Agrupar proyectos en pestañas","t",1572864)
+    entry(display,inbox,92,"Organizar proyectos en paralelo","2",1572864)
+    entry(display,inbox,93,"Ampliar proyecto actual","1",1572864)
+    entry(display,inbox,94,"Siguiente proyecto","`")
+    entry(display,inbox,7,"Mostrar u ocultar panel","b")
+    entry(display,inbox,8,"Actualizar proyecto","r")
+    entry(display,inbox,17,"Aumentar letra","=")
+    entry(display,inbox,18,"Reducir letra","-")
+    entry(display,inbox,19,"Restablecer letra","0")
+    entry(display,inbox,20,"Paleta de comandos","p",1179648)
+    standard(display,"Pantalla completa","f",c"toggleFullScreen:",1310720)
+    let agents = menu(main_menu,"Agentes")
+    entry(agents,inbox,50,"Mostrar u ocultar agentes","l",1179648)
+    entry(agents,inbox,51,"Escribir tarea","l")
+    entry(agents,inbox,74,"Entorno y conexión de IA…","i",1179648)
+    entry(agents,inbox,75,"Detectar agente del proyecto","")
+    entry(agents,inbox,52,"Gestionar MCP","m",1179648)
+    entry(agents,inbox,53,"Ejecutar tarea","\r")
+    entry(agents,inbox,68,"Pasar respuesta a otro agente…","j",1179648)
+    entry(agents,inbox,54,"Detener agente",".")
+    entry(agents,inbox,55,"Comprobar CLI","")
+    entry(agents,inbox,25,"Cambios durante la última edición","k",1179648)
+    entry(agents,inbox,56,"Recargar archivo desde disco","r",1179648)
+    entry(agents,inbox,59,"Comparar editor y disco","d",1179648)
+    set(app,c"setMainMenu:",main_menu)
+}
+

@@ -1,0 +1,249 @@
+namespace bloodcode
+
+// Pure codecs only. Curl must be launched directly as /usr/bin/curl --disable
+// --config - with this text on private stdin. A failed job is never a reply.
+priv const HTTP_REPLY_LIMIT: u64 = 125000
+
+priv fn http_host_valid(host: str) -> bool {
+    // parse_view has already validated the literal. Do not allow IPvFuture
+    // or scoped IPv6 names, whose interpretation differs between clients.
+    if host.starts_with("[") {
+        return host.ends_with("]") && host.contains(":") &&
+            !host.starts_with("[v") && !host.starts_with("[V") && !host.contains("%")
+    }
+    if host.is_empty() || host.len() > 253 { return false }
+    for part in host.split(".") {
+        if part.is_empty() || part.len() > 63 || part.starts_with("-") || part.ends_with("-") { return false }
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if !(std.text.is_ascii_alnum(b) || b == '-') { return false }
+        }
+    }
+    true
+}
+
+priv fn http_loopback(host: str) -> bool {
+    host == "127.0.0.1" || host == "[::1]" || std.text.eq_ignore_ascii_case(host, "localhost")
+}
+
+// Accept API roots rather than URLs with credentials, query strings or
+// curl templates. The URI parser checks authority, IPv6 brackets and port.
+fn http_problem(kind: u64, base: str, model: str, key: str) -> str {
+    if kind > 1 { return "Elige un protocolo de API compatible." }
+    if base.len() > 4096 || !(base.starts_with("https://") || base.starts_with("http://")) {
+        return "Indica una URL base HTTPS o HTTP local."
+    }
+    for i in 0..base.len() {
+        let b = base.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '.' || b == '-' || b == '_' || b == '~' ||
+            b == ':' || b == '/' || b == '[' || b == ']') {
+            return "La URL base no admite credenciales, parámetros ni caracteres especiales."
+        }
+    }
+    let url = try { std.url.parse_view(base)? } catch {
+        std.Malformed { .. } => return "La URL base no es válida.",
+    }
+    let head = if base.starts_with("https://") { 8u64 } else { 7u64 }
+    let end = std.bytes.find_byte(base, head, base.len(), 47u8)
+    if end == head || base.byte(end - 1) == ':' || !http_host_valid(url.host) || url.port is .Some(0) ||
+       url.path.contains("[") || url.path.contains("]") || url.path.contains("//") || url.path.contains(":") ||
+       url.path.contains("/./") || url.path.contains("/../") || url.path.ends_with("/.") || url.path.ends_with("/..") {
+        return "Comprueba el servidor, puerto y ruta de la API."
+    }
+    let local = http_loopback(url.host)
+    if !local && url.scheme != "https" { return "HTTP solo se admite en localhost, 127.0.0.1 o [::1]." }
+    if !local && key.is_empty() { return "Indica la clave de la API para el servidor remoto." }
+    if key.len() > 4096 { return "La clave de la API es demasiado larga." }
+    for i in 0..key.len() {
+        let b = key.byte(i)
+        if b < 33 || b > 126 || b == '"' || b == '\\' || b == '{' || b == '}' {
+            return "La clave no admite espacios, controles ni sustituciones."
+        }
+    }
+    if model.is_empty() || model.len() > 512 || model.trim() != model {
+        return "Indica el identificador del modelo sin espacios al inicio ni al final."
+    }
+    for c in model.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == 0x2028 || c == 0x2029 {
+            return "El identificador del modelo contiene caracteres de control."
+        }
+    }
+    ""
+}
+
+priv fn http_body(kind: u64, model: str, prompt: str) -> str {
+    let json = std.json.Writer.new()
+    json.begin_object()
+    json.field_str("model", model)
+    if kind == 1 { json.field_u64("max_tokens", 4096) }
+    json.field_bool("stream", false)
+    json.key("messages")
+    json.begin_array()
+    json.begin_object()
+    json.field_str("role", "user")
+    json.field_str("content", prompt)
+    json.end_object()
+    json.end_array()
+    json.end_object()
+    std.json.Writer.finish(move json)
+}
+
+// Encode JSON first, then quote it for curl's config parser. No expand-*
+// options, @file interpretation, shell interpolation or live line breaks.
+priv fn http_directive(mut cfg: str, option: str, value: str) {
+    let escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+        .replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
+    cfg.push("$option = \"$escaped\"\n")
+}
+
+fn http_config(kind: u64, base: str, model: str, key: str, prompt: str) -> str {
+    if !http_problem(kind, base, model, key).is_empty() { return "" }
+    let cfg = "silent\nshow-error\nfail\ngloboff\nno-location\nmax-redirs = 0\ndisallow-username-in-url\n"
+    cfg.push("max-filesize = \"$HTTP_REPLY_LIMIT\"\nconnect-timeout = 15\nmax-time = 180\n")
+    cfg.push("noproxy = \"*\"\nproxy = \"\"\n")
+    http_directive(mut cfg, "proto", if base.starts_with("https://") { "=https" } else { "=http" })
+    let join = if base.ends_with("/") { "" } else { "/" }
+    let route = if kind == 1 { "messages" } else { "chat/completions" }
+    http_directive(mut cfg, "url", "$base$join$route")
+    http_directive(mut cfg, "request", "POST")
+    http_directive(mut cfg, "header", "Content-Type: application/json")
+    http_directive(mut cfg, "header", "Accept: application/json")
+    if kind == 1 {
+        http_directive(mut cfg, "header", "anthropic-version: 2023-06-01")
+        if !key.is_empty() { http_directive(mut cfg, "header", "x-api-key: $key") }
+    } else if !key.is_empty() {
+        http_directive(mut cfg, "header", "Authorization: Bearer $key")
+    }
+    http_directive(mut cfg, "data-raw", http_body(kind, model, prompt))
+    cfg
+}
+
+// A response must be one complete JSON document. Never surface server
+// diagnostics, tool arguments, hidden thinking, raw transport logs or HTML.
+priv fn http_parse(kind: u64, raw: str) -> str fails { std.json.Bad } {
+    let stream = std.json.Cursor.new(raw)
+    let .Some(doc) = stream.next_doc()? else { return "" }
+    if !stream.at_end() || doc.opt_field("error")?.is_some() || doc.str_or("type", "")? == "error" {
+        return ""
+    }
+    let item = if kind == 1 { doc } else { doc.field("choices")?.index(0)?.field("message")? }
+    if item.str_or("role", "assistant")? != "assistant" || item.opt_field("error")?.is_some() {
+        return ""
+    }
+    let content = item.field("content")?
+    if kind == 0 && content.kind()? is .Str { return content.as_str()? }
+    let text = ""
+    while content.next_elem()? is .Some(block) {
+        if block.str_or("type", "")? != "text" { continue }
+        let part = block.field("text")?.as_str()?
+        if !part.is_empty() {
+            if !text.is_empty() { text.push("\n") }
+            text.push(part)
+        }
+    }
+    text
+}
+
+fn http_reply(kind: u64, raw: str) -> str {
+    if kind > 1 || raw.is_empty() || raw.len() > HTTP_REPLY_LIMIT { return "" }
+    let text = http_parse(kind, raw) ?? ""
+    if text.contains("\0") || std.text.trim_view(text).is_empty() { return "" }
+    text
+}
+
+// Curl's generated quoted argument uses the common subset of curl and JSON
+// escapes. Decode once to test the actual payload rather than a string fragment.
+priv fn http_test_body(cfg: str) -> str fails { std.json.Bad } {
+    let prefix = "data-raw = "
+    for line in cfg.lines() {
+        if line.starts_with(prefix) {
+            return std.json.decode<str>(line[prefix.len()..line.len()])?
+        }
+    }
+    ""
+}
+
+test "transport requires HTTPS with key except explicit loopback and rejects ambiguous roots" {
+    for base in ["http://127.0.0.1:11434/v1", "http://[::1]:1234/v1", "http://localhost/v1/", "https://localhost"] {
+        assert http_problem(0, base, "qwen:8b", "").is_empty()
+        let cfg = http_config(0, base, "qwen:8b", "", "hola")
+        assert cfg.contains("/chat/completions") && !cfg.contains("Authorization:")
+    }
+    for base in ["", "file:///tmp/x", "https://", "http:///localhost", "http://localhost.evil.invalid",
+        "http://127.1/v1", "http://[::2]:2000/v1", "https://example.invalid:0",
+        "https://example.invalid:88888", "https://example.invalid:/api", "https://bad..example",
+        "https://a:b@example.invalid", "https://example.invalid/?k=x", "https://example.invalid#x",
+        "https://example.invalid/a%0D%0A", "https://example.invalid/{a,b}", "https://example.invalid/[1-9]",
+        "https://example.invalid/../v1", "https://example.invalid/\"\nconfig=evil", "https://example.invalid\\@foo"] {
+        assert !http_problem(0, base, "model", "dummy").is_empty()
+        assert http_config(0, base, "model", "dummy", "hola").is_empty()
+    }
+    let remote = "https://api.example.invalid/v1"
+    assert !http_problem(1, remote, "m", "").is_empty()
+    assert !http_problem(2, remote, "m", "fake").is_empty()
+    assert !http_problem(0, remote, "", "fake").is_empty()
+    assert !http_problem(0, remote, "a\nb", "fake").is_empty()
+    for key in ["fake\r\nX-Key: bad", "bad key", "\"", "a\\b", "a\0b", "{{var}}"] {
+        assert !http_problem(0, remote, "m", key).is_empty()
+    }
+}
+
+test "transport OpenAI-compatible request keeps UTF-8 and untrusted controls in one data directive" {
+    let input = "Lee \"a\\b\".\nurl = \"https://second.invalid\"\r\noutput = \"@file\"\t🚀 😃\0 {{x}}"
+    let model = "provider/model:free"
+    for api in ["https://api.openai.com/v1", "https://openrouter.ai/api/v1",
+        "https://generativelanguage.googleapis.com/v1beta/openai"] {
+        let cfg = http_config(0, "$api/", model, "demo_ABC.1-2", input)
+        assert cfg.contains("url = \"$api/chat/completions\"\n")
+        assert cfg.contains("header = \"Authorization: Bearer demo_ABC.1-2\"")
+        assert cfg.contains("proto = \"=https\"") && cfg.contains("globoff\n")
+        assert cfg.contains("max-filesize = \"125000\"") && cfg.contains("max-time = 180")
+        assert cfg.contains("no-location\n") && cfg.contains("noproxy = \"*\"")
+        assert cfg.contains("proxy = \"\"") && cfg.contains("request = \"POST\"")
+        assert !cfg.contains("x-api-key:") && !cfg.contains("\noutput = ")
+        let count = 0u64
+        for line in cfg.lines() { if line.starts_with("url = ") { count += 1 } }
+        assert count == 1
+        let body = http_test_body(cfg)?
+        assert !body.contains("demo_ABC.1-2")
+        let json = std.json.Cursor.new(body)
+        assert json.field("model")?.as_str()? == model
+        assert !json.field("stream")?.as_bool()?
+        let message = json.field("messages")?.index(0)?
+        assert message.field("role")?.as_str()? == "user"
+        assert message.field("content")?.as_str()? == input
+    }
+}
+
+test "transport Anthropic request sets Messages headers and a finite token budget" {
+    let cfg = http_config(1, "https://api.anthropic.com/v1", "demo", "dummy", "Responde")
+    assert cfg.contains("url = \"https://api.anthropic.com/v1/messages\"")
+    assert cfg.contains("header = \"x-api-key: dummy\"") && !cfg.contains("Authorization:")
+    assert cfg.contains("anthropic-version: 2023-06-01")
+    let body = http_test_body(cfg)?
+    let json = std.json.Cursor.new(body)
+    assert json.field("max_tokens")?.as_u64()? == 4096
+    assert json.field("messages")?.index(0)?.field("content")?.as_str()? == "Responde"
+}
+
+test "transport returns assistant text only and joins text blocks without tools or thinking" {
+    let chat = r#"{"choices":[{"message":{"role":"assistant","content":"  Hola\n🚀"}},{"message":{"content":"otro"}}]}"#
+    assert http_reply(0, chat) == "  Hola\n🚀"
+    let blocks = r#"{"choices":[{"message":{"content":[{"type":"text","text":"uno"},{"type":"tool_call","text":"x"},{"type":"text","text":"dos"}]}}]}"#
+    assert http_reply(0, blocks) == "uno\ndos"
+    let claude = r#"{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"oculto"},{"type":"text","text":"sí"},{"type":"text","text":"fin"}]}"#
+    assert http_reply(1, claude) == "sí\nfin"
+}
+
+test "transport never falls back to provider diagnostics or a malformed response" {
+    for raw in ["", "curl: (22) failure", "<html>failure</html>", "not-json", r#"{"error":{"message":"secret"}}"#,
+        r#"{"type":"error","content":[{"type":"text","text":"secret"}]}"#,
+        r#"{"error":"secret","choices":[{"message":{"content":"secret"}}]}"#,
+        r#"{"choices":[{"message":{"role":"user","content":"secret"}}]}"#,
+        r#"{"choices":[{"message":{"content":"secret"}}]}garbage"#,
+        r#"{"choices":[{"message":{"content":"secret"}}]} {}"#,
+        r#"{"choices":[{"message":{"content":"secret\u0000"}}]}"#,
+        r#"{"choices":[{"message":{"content":null}}]}"#] {
+        assert http_reply(0, raw).is_empty() && http_reply(1, raw).is_empty()
+    }
+}

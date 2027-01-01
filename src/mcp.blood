@@ -1,0 +1,399 @@
+namespace bloodcode
+
+/// BloodCode-owned registry. No provider credentials, shell parsing or CLI config writes.
+@derive(std.Json)
+pub struct Server {
+    name: str,
+    command: str,
+    args: Vec<str>,
+    enabled: bool,
+}
+
+priv const MCP_BYTES: u64 = 65536
+
+// Arguments travel as separate JSON / TOML list entries. Reject substitutions
+// understood by Claude/OpenCode, even when no shell is involved.
+priv fn mcp_input_ok(value: str) -> bool {
+    if value.len() > 4096 { return false }
+    for c in value.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == 0x2028 || c == 0x2029 { return false }
+    }
+    let lower = std.text.ascii_lower_str(value)
+    !lower.contains(r#"${"#) && !lower.contains("{env:") && !lower.contains("{file:")
+}
+
+priv fn mcp_has_credential(value: str) -> bool {
+    let v = std.text.ascii_lower_str(value)
+    for key in ["--api-key", "--api_key", "--token", "--access-token", "--password", "--secret",
+        "authorization:", "bearer ", "password=", "api_key=", "apikey=", "token=", "sk-proj-", "sk-ant-", "ghp_"] {
+        if v.contains(key) { return true }
+    }
+    false
+}
+
+priv fn mcp_endpoint(command: str) -> bool {
+    if !(command.starts_with("https://") || command.starts_with("http://")) { return false }
+    let url = try { std.url.parse_view(command)? } catch { std.Malformed { .. } => return false }
+    if url.host.is_empty() || url.host.contains("%") || !url.userinfo.is_empty() ||
+       url.query.is_some() || url.fragment.is_some() || url.port is .Some(0) ||
+       command.contains("@") || command.contains("\\") || mcp_has_credential(command) {
+        return false
+    }
+    let host = std.text.ascii_lower_str(url.host.to_owned())
+    url.scheme == "https" || host == "localhost" || host == "127.0.0.1" || host == "[::1]"
+}
+
+/// Validate the shape, not the executable's presence, permissions or trustworthiness.
+pub fn validate_server(s: Server) -> str {
+    if s.name.is_empty() || s.name.len() > 48 { return "El nombre debe tener entre 1 y 48 caracteres." }
+    for i in 0..s.name.len() {
+        let c = s.name.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '-' || c == '_') {
+            return "Usa solo letras ASCII, números, guiones y guiones bajos."
+        }
+    }
+    if !mcp_input_ok(s.command) || s.command.trim() != s.command || s.command.is_empty() {
+        return "Indica una ruta absoluta o URL válida, sin controles ni sustituciones."
+    }
+    if s.command.starts_with("/") {
+        for part in s.command[1..s.command.len()].clone().split("/") {
+            if part == "." || part == ".." || part.is_empty() {
+                return "Indica la ruta absoluta del ejecutable sin componentes vacíos, . ni .."
+            }
+        }
+        if s.args.len() > 128 { return "Usa hasta 128 argumentos." }
+        for arg in s.args {
+            if !mcp_input_ok(arg) { return "Usa un argumento por línea, sin controles ni sustituciones." }
+            if mcp_has_credential(arg) { return "No guardes credenciales en los argumentos MCP." }
+        }
+    } else {
+        if !mcp_endpoint(s.command) {
+            return "Usa HTTPS o HTTP local, sin credenciales, consultas ni fragmentos."
+        }
+        if !s.args.is_empty() { return "Un servidor HTTP no recibe argumentos de proceso." }
+    }
+    ""
+}
+
+priv fn mcp_check_all(servers: Vec<Server>) -> str {
+    if servers.len() > 128 { return "El registro admite hasta 128 servidores." }
+    let names = Set.new<str>()
+    for server in servers {
+        let problem = validate_server(server)
+        if !problem.is_empty() { return problem }
+        if !names.insert(std.text.ascii_lower_str(server.name)) { return "El nombre del servidor ya existe." }
+    }
+    ""
+}
+
+// Refuse unrecognized fields and duplicate keys rather than silently dropping
+// them on the next save. decode_bytes checks types and trailing content.
+priv fn mcp_decode(data: [u8]) -> Option<Vec<Server>> fails { std.json.Bad } {
+    let rows = std.json.decode_bytes<Vec<Server>>(data)?
+    if !mcp_check_all(rows).is_empty() { return .None }
+    let array = std.json.Cursor.new(data)
+    while array.next_elem()? is .Some(entry) {
+        let object = entry
+        let mask = 0u64
+        let count = 0u64
+        while object.next_field()? is .Some(field) {
+            count += 1
+            if std.bytes.eq(field.key_raw, "name") { mask |= 1 }
+            else if std.bytes.eq(field.key_raw, "command") { mask |= 2 }
+            else if std.bytes.eq(field.key_raw, "args") { mask |= 4 }
+            else if std.bytes.eq(field.key_raw, "enabled") { mask |= 8 }
+            else { return .None }
+        }
+        if count != 4 || mask != 15 { return .None }
+    }
+    .Some(rows)
+}
+
+priv fn mcp_existing(path: str) -> Option<Vec<Server>> needs { std.sys.Fs } {
+    if path.is_empty() || path.contains("\0") { return .None }
+    let meta = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .Some(Vec.new<Server>()),
+        std.sys.IoError { .. } => return .None,
+    }
+    if !(meta.kind is .File) || meta.nlink > 1 || meta.len > MCP_BYTES { return .None }
+    if meta.mode != 0 && (meta.mode & 0o600u16) != 0o600u16 { return .None }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, MCP_BYTES)? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    mcp_decode(bytes.view_of()) ?? Option.None
+}
+
+pub fn servers_load(path: str) -> Vec<Server> needs { std.sys.Fs } {
+    mcp_existing(path) ?? Vec.new<Server>()
+}
+
+priv fn mcp_write(path: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        if !std.sys.Fs.exists(parent)? { std.sys.Fs.create_dir_mode(parent, 0o700u32)? }
+        if !(std.sys.Fs.lstat(parent)?.kind is .Dir) { fail std.sys.io(.NotDir, parent) }
+    }
+    let file = std.sys.AtomicFile.create(path, 0o600u32)?
+    try { file.write_all(body)? } catch {
+        err => {
+            std.sys.AtomicFile.abort(move file)
+            fail err
+        },
+    }
+    std.sys.AtomicFile.commit_durable(move file, .Ordered)?
+}
+
+pub fn servers_save(path: str, servers: Vec<Server>) -> str needs { std.sys.Fs } {
+    let problem = mcp_check_all(servers)
+    if !problem.is_empty() { return problem }
+    let body = std.json.encode(servers)
+    if body.len() > MCP_BYTES { return "El registro MCP supera los 64 KiB." }
+    if mcp_existing(path).is_none() {
+        return "El registro MCP no es válido o accesible. Se conservó el original."
+    }
+    try {
+        mcp_write(path, body)?
+        ""
+    } catch {
+        std.sys.IoError { .. } => "No se pudo guardar el registro MCP.",
+    }
+}
+
+// A single verified registry feeds three CLI-specific data formats. Server names
+// in the clients are always bc_<name>. Disabled records never reach a client.
+priv fn mcp_json_servers(mut out: std.json.Writer, servers: Vec<Server>, claude: bool) {
+    if !mcp_check_all(servers).is_empty() { return }
+    for s in servers {
+        if !s.enabled { continue }
+        out.key("bc_${s.name}")
+        out.begin_object()
+        if !s.command.starts_with("/") {
+            out.field_str("type", if claude { "http" } else { "remote" })
+            out.field_str("url", s.command)
+        } else if claude {
+            out.field_str("type", "stdio")
+            out.field_str("command", s.command)
+            out.field("args", s.args)
+        } else {
+            out.field_str("type", "local")
+            out.key("command")
+            out.begin_array()
+            out.str(s.command)
+            for arg in s.args { out.str(arg) }
+            out.end_array()
+        }
+        out.end_object()
+    }
+}
+
+/// Pass as one --mcp-config argument. No shell quoting.
+pub fn claude_mcp(servers: Vec<Server>) -> str {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.key("mcpServers")
+    out.begin_object()
+    mcp_json_servers(mut out, servers, true)
+    out.end_object()
+    out.end_object()
+    std.json.Writer.finish(move out)
+}
+
+priv fn mcp_rule(mut out: std.json.Writer, action: str, resource: str, allow: bool) {
+    out.begin_object()
+    out.field_str("action", action)
+    out.field_str("resource", resource)
+    out.field_str("effect", if allow { "allow" } else { "deny" })
+    out.end_object()
+}
+
+// OpenCode V1 uses ordered tool keys, V2 an array. Put exceptions after
+// the wildcard. Set both top-level and plan rules, since agent rules run last.
+priv fn mcp_review(mut out: std.json.Writer, v1: bool) {
+    if v1 {
+        out.key("permission")
+        out.begin_object()
+        out.field_str("*", "deny")
+        out.key("read")
+        out.begin_object()
+        out.field_str("*", "allow")
+        out.field_str("*.env*", "deny")
+        out.end_object()
+        for tool in ["glob", "grep", "list"] { out.field_str(tool, "allow") }
+        for tool in ["edit", "write", "patch", "bash", "task", "external_directory"] {
+            out.field_str(tool, "deny")
+        }
+        out.end_object()
+    } else {
+        out.key("permissions")
+        out.begin_array()
+        mcp_rule(mut out, "*", "*", false)
+        for tool in ["read", "glob", "grep"] { mcp_rule(mut out, tool, "*", true) }
+        mcp_rule(mut out, "read", "*.env*", false)
+        for tool in ["edit", "shell", "subagent", "external_directory"] {
+            mcp_rule(mut out, tool, "*", false)
+        }
+        out.end_array()
+    }
+}
+
+/// Review does not start app-supplied tools. These are client permission rules,
+/// not a process sandbox. Tools from other configuration sources may still load.
+priv fn open_config(servers: Vec<Server>, v1: bool, edit: bool) -> str {
+    let out = std.json.Writer.new()
+    out.begin_object()
+    out.key("mcp")
+    out.begin_object()
+    if !v1 { out.key("servers"); out.begin_object() }
+    if edit { mcp_json_servers(mut out, servers, false) }
+    if !v1 { out.end_object() }
+    out.end_object()
+    if !edit {
+        mcp_review(mut out, v1)
+        out.key(if v1 { "agent" } else { "agents" })
+        out.begin_object()
+        out.key("plan")
+        out.begin_object()
+        mcp_review(mut out, v1)
+        out.end_object()
+        out.end_object()
+    }
+    out.end_object()
+    std.json.Writer.finish(move out)
+}
+
+pub fn opencode_mcp(servers: Vec<Server>) -> str {
+    open_config(servers, false, true)
+}
+
+// Input validation rejects controls before TOML basic-string quoting.
+priv fn mcp_toml(s: str) -> str {
+    let escaped = s.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$escaped\""
+}
+
+/// One pair of arguments per enabled server. Pass them directly as argv.
+pub fn codex_mcp(servers: Vec<Server>) -> Vec<str> {
+    let argv = Vec.new<str>()
+    if !mcp_check_all(servers).is_empty() { return argv }
+    for s in servers {
+        if !s.enabled { continue }
+        let value = "mcp_servers.bc_${s.name}={"
+        let command = mcp_toml(s.command)
+        if s.command.starts_with("/") {
+            value.push("command=$command,args=[")
+            for i in 0..s.args.len() {
+                if i != 0 { value.push(",") }
+                value.push(mcp_toml(s.args[i]))
+            }
+            value.push("]}")
+        } else {
+            value.push("url=$command}")
+        }
+        argv.push("-c")
+        argv.push(value)
+    }
+    argv
+}
+
+priv fn mcp_fixture() -> Vec<Server> {
+    [
+        Server { name: "local-1", command: "/apps/My Server", args: ["--root", "a b", "x\"\\ñ"], enabled: true },
+        Server { name: "docs", command: "https://example.com/mcp", args: [], enabled: true },
+        Server { name: "off", command: "/bin/off", args: [], enabled: false },
+    ]
+}
+
+test "MCP names, controls, endpoint privacy and local transports" {
+    let sample = Server { name: "demo_2", command: "http://127.0.0.1:8080/mcp", args: [], enabled: true }
+    assert validate_server(sample) == ""
+    for value in ["http://localhost/mcp", "http://[::1]:8000", "https://example.com/mcp", "/usr/bin/node"] {
+        assert validate_server(Server { command: value.clone(), ..sample.clone() }).is_empty()
+    }
+    for bad in ["", "node", "../bin", "/usr/../bin", "/path\nbad", "http://localhost.example.org/mcp",
+        "http://192.168.0.1", "https://", "https:///x", "https://a:b@example.com/mcp",
+        "https://example.com/x?key=a", "https://example.com/#fragment", "https://example.com:0",
+        "http://[::2]/mcp", "http://localhost:99999/mcp", "https://example.com/{file:path}"] {
+        assert !validate_server(Server { command: bad.clone(), ..sample.clone() }).is_empty()
+    }
+    assert !validate_server(Server { name: "x.foo", ..sample.clone() }).is_empty()
+    assert !validate_server(Server { args: ["--port"], ..sample.clone() }).is_empty()
+    for bad in ["a\nb", "--api-key", "{env:VAR}", "{file:secret}", r#"${EXAMPLE}"#] {
+        assert !validate_server(Server { command: "/bin/server", args: [bad.clone()], ..sample.clone() }).is_empty()
+    }
+}
+
+test "MCP registry round trips disabled and enabled records and refuses damaged files" {
+    provide { std.sys.MemFs } {
+        let path = "bloodcode/servers.json"
+        let data = mcp_fixture()
+        assert servers_load(path).is_empty()
+        assert servers_save(path, data) == ""
+        assert std.json.encode(servers_load(path)) == std.json.encode(data)
+        assert !servers_save(path, [data[0].clone(), data[0].clone()]).is_empty()
+        assert servers_save(path, []) == ""
+        assert std.sys.Fs.read_text(path)? == "[]"
+        for bad in ["not valid json", "{}", "[{}]", r#"[{"name":"abc","command":"/s","args":[],"enabled":true,"extra":42}]"#,
+            r#"[{"name":"abc","command":"bad","args":[],"enabled":true}]"#] {
+            std.sys.write_text(path, bad)?
+            assert servers_load(path).is_empty()
+            assert !servers_save(path, data).is_empty()
+            assert std.sys.Fs.read_text(path)? == bad
+        }
+        std.sys.Fs.symlink(path, "link")?
+        assert !servers_save("link", data).is_empty()
+        assert std.sys.Fs.read_link("link")? == path
+    }
+}
+
+@target(os: "macos")
+test "MCP host uses a private file and private new directory" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("app/registry.json")?
+        assert servers_save(path, mcp_fixture()).is_empty()
+        assert servers_load(path).len() == 3
+        assert (std.sys.Fs.lstat(path)?.mode & 0o777u16) == 0o600u16
+        assert (std.sys.Fs.lstat(dir.join("app")?)?.mode & 0o777u16) == 0o700u16
+    }
+}
+
+test "MCP Claude config uses mcpServers and typed stdio or HTTP transports" {
+    let text = claude_mcp(mcp_fixture())
+    let data = std.json.Cursor.new(text).field("mcpServers")?
+    let local = data.field("bc_local-1")?
+    assert local.field("type")?.as_str()? == "stdio"
+    assert local.field("command")?.as_str()? == "/apps/My Server"
+    assert local.field("args")?.index(2)?.as_str()? == "x\"\\ñ"
+    assert data.field("bc_docs")?.field("type")?.as_str()? == "http"
+    assert !text.contains("bc_off")
+}
+
+test "MCP OpenCode v1 and v2 config shapes, plus plan restrictions" {
+    let servers = mcp_fixture()
+    let text = opencode_mcp(servers)
+    let rows = std.json.Cursor.new(text).field("mcp")?.field("servers")?
+    assert rows.field("bc_local-1")?.field("command")?.index(0)?.as_str()? == "/apps/My Server"
+    assert rows.field("bc_local-1")?.field("command")?.index(3)?.as_str()? == "x\"\\ñ"
+    assert rows.field("bc_docs")?.field("type")?.as_str()? == "remote"
+    assert !text.contains("bc_off")
+    let legacy = open_config(servers, true, true)
+    assert std.json.Cursor.new(legacy).field("mcp")?.field("bc_local-1")?.field("type")?.as_str()? == "local"
+    let review = open_config(servers, false, false)
+    assert !review.contains("bc_local") && !review.contains("bc_docs")
+    let rules = std.json.Cursor.new(review).field("agents")?.field("plan")?.field("permissions")?
+    assert rules.index(0)?.field("effect")?.as_str()? == "deny"
+    assert rules.index(5)?.field("action")?.as_str()? == "edit"
+    assert rules.index(6)?.field("action")?.as_str()? == "shell"
+    assert rules.index(6)?.field("effect")?.as_str()? == "deny"
+    let old_review = open_config(servers, true, false)
+    assert std.json.Cursor.new(old_review).field("permission")?.field("bash")?.as_str()? == "deny"
+}
+
+test "MCP Codex argv contains only enabled names and TOML-quoted data, not shell commands" {
+    let argv = codex_mcp(mcp_fixture())
+    assert argv.len() == 4
+    assert argv[0] == "-c" && argv[2] == "-c"
+    assert argv[1] == r#"mcp_servers.bc_local-1={command="/apps/My Server",args=["--root","a b","x\"\\ñ"]}"#
+    assert argv[3] == r#"mcp_servers.bc_docs={url="https://example.com/mcp"}"#
+}

@@ -1,0 +1,219 @@
+namespace bloodcode
+
+/// A non-overlapping span, measured in UTF-16 code units like an AppKit NSRange.
+/// 1 comment, 2 string, 3 keyword, 4 call, 5 type, 6 number, 7 annotation.
+@derive(Copy, Eq)
+pub struct Tint { start: u64, size: u64, ink: u64 }
+
+priv fn lex_letter(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 128
+}
+
+priv fn lex_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn lex_word_end(s: str, start: u64) -> u64 {
+    let i = start
+    while i < s.len() && (lex_letter(s.byte(i)) || lex_digit(s.byte(i))) { i = i + 1 }
+    i
+}
+
+// No temporary substrings or separate UTF-16 document copies. A leading UTF-8
+// byte emits one code unit, or two for a supplementary-plane character.
+priv fn lex_units(s: str, start: u64, stop: u64) -> u64 {
+    let n = 0u64
+    for i in start..stop {
+        let b = s.byte(i)
+        if b < 128 || b >= 192 { n = n + 1 }
+        if b >= 240 { n = n + 1 }
+    }
+    n
+}
+
+priv fn lex_name(word: str, call: bool) -> u64 {
+    match word {
+        "namespace" | "fn" | "pub" | "priv" | "struct" | "type" | "enum" | "let" |
+        "if" | "else" | "match" | "is" | "for" | "in" | "while" | "loop" | "break" |
+        "continue" | "return" | "needs" | "fails" | "fail" | "try" | "catch" | "defer" |
+        "errdefer" | "test" | "assert" | "mut" | "move" | "view" | "impl" | "trait" |
+        "from" | "where" | "requires" | "ensures" | "service" | "extern" | "provide" |
+        "linear" | "region" | "recur" | "race" | "as" | "use" | "mod" | "crate" |
+        "unsafe" | "static" | "const" | "var" | "class" | "public" | "private" |
+        "internal" | "function" | "func" | "def" | "import" | "export" | "interface" |
+        "extends" | "implements" | "switch" | "case" | "default" | "do" | "guard" |
+        "async" | "await" | "yield" | "throw" | "throws" | "finally" | "new" | "of" |
+        "elif" | "then" | "fi" | "done" | "end" | "local" | "with" | "lambda" |
+        "and" | "or" | "not" | "pass" | "true" | "false" | "null" | "nil" | "True" |
+        "False" | "None" | "undefined" | "override" | "extension" | "protocol" |
+        "package" | "go" | "select" | "chan" | "typedef" | "void" | "sizeof" => 3,
+        "u8" | "u16" | "u32" | "u64" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" |
+        "usize" | "isize" | "str" | "bool" | "int" | "float" | "double" | "char" |
+        "number" | "string" | "boolean" => 5,
+        _ => {
+            if call { 4 }
+            else if word.byte(0) >= 'A' && word.byte(0) <= 'Z' { 5 }
+            else { 0 }
+        },
+    }
+}
+
+priv fn lex_comment_end(s: str, start: u64) -> u64 {
+    let i = start + 2
+    let depth = 1u64
+    while i + 1 < s.len() {
+        if s.byte(i) == '*' && s.byte(i + 1) == '/' {
+            i = i + 2
+            depth = depth - 1
+            if depth == 0 { return i }
+        } else if s.byte(i) == '/' && s.byte(i + 1) == '*' {
+            depth = depth + 1
+            i = i + 2
+        } else { i = i + 1 }
+    }
+    s.len()
+}
+
+priv fn lex_string_end(s: str, start: u64, raw: bool) -> u64 {
+    let q = s.byte(start)
+    let triple = !raw && start + 2 < s.len() && s.byte(start + 1) == q && s.byte(start + 2) == q
+    let i = if triple { start + 3 } else { start + 1 }
+    while i < s.len() {
+        let c = s.byte(i)
+        if c == q {
+            if raw {
+                if i + 1 < s.len() && s.byte(i + 1) == '#' { return i + 2 }
+            } else if triple {
+                if i + 2 < s.len() && s.byte(i + 1) == q && s.byte(i + 2) == q { return i + 3 }
+            } else { return i + 1 }
+        }
+        if !raw && !triple && q != 96 && (c == '\n' || c == '\r') { return i }
+        if !raw && c == '\\' && i + 1 < s.len() { i = i + 1 }
+        i = i + 1
+    }
+    s.len()
+}
+
+priv fn lex_number_end(s: str, start: u64) -> u64 {
+    let i = start + 1
+    while i < s.len() {
+        let c = s.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || lex_digit(c) || c == '_' {
+            i = i + 1
+        } else if c == '.' && i + 1 < s.len() && lex_digit(s.byte(i + 1)) {
+            i = i + 1
+        } else if (c == '+' || c == '-') && (s.byte(i - 1) == 'e' || s.byte(i - 1) == 'E') {
+            i = i + 1
+        } else { break }
+    }
+    i
+}
+
+pub fn highlight(text: str, filename: str) -> Vec<Tint> {
+    let result = Vec.new<Tint>()
+    if text.is_empty() { return result }
+    let name = std.text.ascii_lower_str(filename)
+    if name.ends_with(".txt") || name.ends_with(".log") { return result }
+    let hash = name.ends_with(".py") || name.ends_with(".rb") || name.ends_with(".sh") ||
+        name.ends_with(".bash") || name.ends_with(".zsh") || name.ends_with(".fish") ||
+        name.ends_with(".yaml") || name.ends_with(".yml") || name.ends_with(".toml") ||
+        name.ends_with(".env") || name.ends_with("dockerfile") || name.ends_with("makefile")
+    let dash = name.ends_with(".sql") || name.ends_with(".lua") || name.ends_with(".hs")
+    let md = name.ends_with(".md") || name.ends_with(".markdown")
+    let json = name.ends_with(".json") || name.ends_with(".jsonc")
+    let rust = name.ends_with(".rs")
+    let i = 0u64
+    let pos = 0u64
+    while i < text.len() && result.len() < 5000 {
+        let first = i
+        let c = text.byte(i)
+        let next = if i + 1 < text.len() { text.byte(i + 1) } else { 0u8 }
+        let ink = 0u64
+        if c <= 32 {
+            i = i + 1
+            pos = pos + 1
+            continue
+        }
+        if md && c == '#' && (i == 0 || text.byte(i - 1) == '\n') {
+            i = std.bytes.find_byte(text, i, text.len(), '\n')
+            ink = 3
+        } else if md && c != 96 {
+            i = i + 1
+        } else if (!hash && !dash && c == '/' && next == '/') ||
+                  (hash && c == '#') || (dash && c == '-' && next == '-') ||
+                  (i == 0 && c == '#' && next == '!') {
+            i = std.bytes.find_byte(text, i, text.len(), '\n')
+            ink = 1
+        } else if !hash && c == '/' && next == '*' {
+            i = lex_comment_end(text, i)
+            ink = 1
+        } else if c == 'r' && next == '#' && i + 2 < text.len() && text.byte(i + 2) == '"' {
+            i = lex_string_end(text, i + 2, true)
+            ink = 2
+        } else if rust && c == 39 && lex_letter(next) && (i + 2 >= text.len() || text.byte(i + 2) != 39) && next < 128 {
+            i = lex_word_end(text, i + 1)
+            ink = 7
+        } else if c == '"' || c == 39 || c == 96 {
+            i = lex_string_end(text, i, false)
+            ink = 2
+            if json {
+                let after = i
+                while after < text.len() && (text.byte(after) == ' ' || text.byte(after) == '\t') { after = after + 1 }
+                if after < text.len() && text.byte(after) == ':' { ink = 4 }
+            }
+        } else if (c == '@' || c == '#') && lex_letter(next) {
+            i = lex_word_end(text, i + 1)
+            ink = 7
+        } else if lex_digit(c) {
+            i = lex_number_end(text, i)
+            ink = 6
+        } else if lex_letter(c) {
+            i = lex_word_end(text, i)
+            let after = i
+            while after < text.len() && (text.byte(after) == ' ' || text.byte(after) == '\t') { after = after + 1 }
+            let token: view str = text[first..i]
+            ink = lex_name(token, after < text.len() && text.byte(after) == '(')
+        } else {
+            i = i + 1
+        }
+        let count = if i == first + 1 && c < 128 { 1u64 } else { lex_units(text, first, i) }
+        if ink != 0 { result.push(Tint { start: pos, size: count, ink }) }
+        pos = pos + count
+    }
+    result
+}
+
+test "lex Blood annotations, declaration, call and numeric suffix" {
+    let colors = highlight("@derive(Copy)\npub fn add(a: u64) -> u64 { a + 4u64 }", "main.blood")
+    assert colors.len() == 8
+    assert colors[0] == Tint { start: 0, size: 7, ink: 7 }
+    assert colors[1].ink == 5 && colors[2].ink == 3 && colors[3].ink == 3
+    assert colors[4] == Tint { start: 21, size: 3, ink: 4 }
+    assert colors[5].ink == 5 && colors[6].ink == 5 && colors[7].ink == 6
+}
+
+test "lex UTF-16 offsets, emoji, escaped quote and Unicode comment" {
+    let colors = highlight("🍎 é \"a\\\"🌓\" // ñ\nfn", "sample.blood")
+    assert colors.len() == 3
+    assert colors[0] == Tint { start: 5, size: 7, ink: 2 }
+    assert colors[1] == Tint { start: 13, size: 4, ink: 1 }
+    assert colors[2] == Tint { start: 18, size: 2, ink: 3 }
+}
+
+test "lex multiline nested comments, raw strings, Python floor division" {
+    let a = highlight("/*a\n/*b*/ c*/ r#\"🦀\"# /*", "a.rs")
+    assert a.len() == 3
+    assert a[0].ink == 1 && a[1].ink == 2 && a[2].ink == 1
+    assert a[0].size == 13 && a[1].size == 7 && a[2].size == 2
+    let py = highlight("x = 10 // 2 # floor", "a.py")
+    assert py.len() == 3 && py[2].ink == 1
+}
+
+test "lex JSON, Markdown and bounded output" {
+    let j = highlight("{\"π\": \"☕\", \"x\": null}", "file.JSON")
+    assert j.len() == 4 && j[0].ink == 4 && j[1].ink == 2 && j[3].ink == 3
+    let md = highlight("# Hello\n🍇 café 😀\n# More", "README.md")
+    assert md.len() == 2 && md[1].start == 19
+    let many = ""
+    for _ in 0..5100u64 { many.push("fn ") }
+    let cap = highlight(many, "a.blood")
+    assert cap.len() == 5000 && cap[4999].start == 14997
+}

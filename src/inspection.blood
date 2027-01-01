@@ -1,0 +1,60 @@
+namespace bloodcode
+
+// Temporary attributes keep comparison colors out of the editable document.
+fn show_patch(h: Hub, title: str, patch: str) needs { Mac } {
+    let layout = get(h.output,c"layoutManager")
+    let key = ns("NSColor")
+    let old_len = get(get(h.output,c"string"),c"length")
+    if old_len != 0 {Mac.del(layout,sel(c"removeTemporaryAttribute:forCharacterRange:"),key,Span{start:0,size:old_len})}
+    set(h.output,c"setString:",ns(patch))
+    let colors = [color(0x89DFB8),color(0xFF8F9C),color(BLUE)]
+    let op = sel(c"addTemporaryAttribute:value:forCharacterRange:")
+    let pos = 0u64
+    let units = 0u64
+    let lines = 0u64
+    while pos < patch.len() && lines < 3000 {
+        let end = std.bytes.find_byte(patch,pos,patch.len(),10u8)
+        let count = line_units(patch,pos,end)
+        let k = match patch.byte(pos) {
+            43 => 0u64,
+            45 => 1u64,
+            64 => 2u64,
+            _ => 3u64,
+        }
+        if k < 3 && count > 0 {Mac.add(layout,op,key,colors[k],Span{start:units,size:count})}
+        units += count+1
+        pos = end+1
+        lines += 1
+    }
+    Mac.range(h.output,sel(c"scrollRangeToVisible:"),Span{start:0,size:0})
+    set(h.heading,c"setStringValue:",ns(title))
+    banner(h,"Vuelve al agente para ver su salida.")
+}
+
+fn view_change(mut s: State, index: u64) needs { Mac, std.sys.Fs } {
+    if index >= s.changes.items.len() {return}
+    let item = s.changes.items[index].clone()
+    if item.label != "Eliminado" && disk_relative(s.root,item.path) {
+        open_file(mut s,std.path.join(s.root,item.path))
+    }
+    if !s.hub.visible || s.hub.managing || s.hub.link.visible {hub_action(mut s,51)}
+    show_patch(s.hub,"ANTES  →  DESPUÉS",item.patch)
+    banner(s.hub,"${item.label}   ·   ${item.path}")
+    draw_rows(s)
+    focus(s.ui,s.ui.c.view)
+}
+
+fn change_rows(items: Vec<FileChange>, query: str) -> Vec<Row> {
+    let rows = Vec.new<Row>()
+    let filter = std.text.lower(query)
+    for i in 0..items.len() {
+        let change = items[i]
+        if !filter.is_empty() && !std.text.lower(change.path).contains(filter) {continue}
+        let icon = if change.label == "Eliminado" {"minus.circle"} else if change.label == "Creado" {"plus.circle"} else {"pencil.circle"}
+        let ink = if change.label == "Eliminado" {RED} else if change.label == "Creado" {0x89DFB8} else {BLUE}
+        let name = base_name(change.path)
+        let detail = if name == change.path {change.label.clone()} else {"${change.label}  ·  ${change.path}"}
+        rows.push(Row{action:44,line:i,title:name,ink,icon,path:change.path.clone(),detail})
+    }
+    rows
+}

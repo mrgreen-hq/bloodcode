@@ -1,0 +1,101 @@
+namespace bloodcode
+
+// Count UTF-16 units directly from complete UTF-8 scalars. No intermediate
+// transcoded copy. A four-byte lead emits the extra unit of a surrogate pair.
+priv fn line_units(text: str, first: u64, end: u64) -> u64 {
+    let bytes: [u8] = text
+    if std.bytes.is_ascii(bytes[first..end]) { return end - first }
+    let n = 0u64
+    for i in first..end {
+        let b = bytes[i]
+        if b < 128 || b >= 192 { n += 1 }
+        if b >= 240 { n += 1 }
+    }
+    n
+}
+
+/// The first character of each line in AppKit's UTF-16 units. LF, CR and CRLF
+/// each end a line. A final newline therefore yields a final empty line.
+pub fn starts(text: str) -> Vec<u64> {
+    let offsets: Vec<u64> = [0u64]
+    let pos = 0u64
+    let units = 0u64
+    let bytes: [u8] = text
+    while pos < bytes.len() {
+        let end = std.bytes.find_byte2(bytes, pos, bytes.len(), 10u8, 13u8)
+        if end == bytes.len() { break }
+        units += line_units(text, pos, end) + 1
+        pos = end + 1
+        if bytes[end] == 13 && pos < bytes.len() && bytes[pos] == 10 {
+            pos += 1
+            units += 1
+        }
+        offsets.push(units)
+    }
+    offsets
+}
+
+/// One-based line containing cursor, using the upper bound of sorted starts.
+pub fn line_at(offsets: Vec<u64>, cursor: u64) -> u64 {
+    let lo = 0u64
+    let hi = offsets.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if offsets[mid] <= cursor { lo = mid + 1 }
+        else { hi = mid }
+    }
+    std.num.max(lo, 1u64)
+}
+
+/// Literal, case-sensitive, non-overlapping search. Only count UTF-16 units
+/// between successive matches, never revisit the prefix of the document.
+pub fn occurrences(text: str, query: str, limit: u64) -> Vec<u64> {
+    let result = Vec.new<u64>()
+    if query.is_empty() || limit == 0 || query.len() > text.len() { return result }
+    let width = line_units(query, 0, query.len())
+    let pos = 0u64
+    let units = 0u64
+    while result.len() < limit && pos < text.len() {
+        let .Some(hit) = std.text.find_sub_in(text, pos, text.len(), query) else { break }
+        units += line_units(text, pos, hit)
+        result.push(units)
+        pos = hit + query.len()
+        units += width
+    }
+    result
+}
+
+test "lines map UTF-16 offsets through emoji, CRLF and trailing empty lines" {
+    let offsets = starts("a🧬\nβ\r\n🙂\r\n\n")
+    assert offsets == [0u64, 4u64, 7u64, 11u64, 12u64]
+    assert line_at(offsets, 0) == 1
+    assert line_at(offsets, 3) == 1
+    assert line_at(offsets, 4) == 2
+    assert line_at(offsets, 6) == 2
+    assert line_at(offsets, 7) == 3
+    assert line_at(offsets, 11) == 4
+    assert line_at(offsets, 12) == 5
+    assert line_at(offsets, 1234) == 5
+    assert starts("") == [0u64]
+    assert starts("\ra\r") == [0u64, 1u64, 3u64]
+    assert line_at([], 0) == 1
+}
+
+test "occurrences keep UTF-16 positions and literal case" {
+    let text = "🩸a.B猫a.b🩸a.B"
+    assert occurrences(text, "a.B", 7) == [2u64, 11u64]
+    assert occurrences(text, "a.b", 7) == [6u64]
+    assert occurrences(text, "🩸", 7) == [0u64, 9u64]
+    assert occurrences("🥑🥑🥑🥑", "🥑🥑", 3) == [0u64, 4u64]
+    assert occurrences("α\n😅x", "\n😅", 1) == [1u64]
+}
+
+test "occurrences respect non-overlap, limits and empty input" {
+    assert occurrences("aaaaa", "aa", 100) == [0u64, 2u64]
+    assert occurrences("ababa", "aba", 100) == [0u64]
+    assert occurrences("foofoo", "foo", 1) == [0u64]
+    assert occurrences("foofoo", "foo", 0).is_empty()
+    assert occurrences("", "", 1).is_empty()
+    assert occurrences("text", "", 10).is_empty()
+    assert occurrences("ab", "abc", 10).is_empty()
+}

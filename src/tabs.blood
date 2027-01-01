@@ -1,0 +1,272 @@
+namespace bloodcode
+
+// A window's first 'pinned' documents are its pinned group. The prefix
+// survives a reload, Save As or a replaced Doc, with no duplicate text stores.
+priv fn reorder_tabs(mut docs: Vec<Doc>, active: u64, pinned: u64, tag: u64) -> (u64,u64) {
+    if active >= docs.len() {return (active,pinned)}
+    let i = active
+    let fixed = active < pinned
+    if tag == 200 {
+        let target = if fixed {pinned-1} else {pinned}
+        while i > target {docs.swap(i,i-1); i -= 1}
+        while i < target {docs.swap(i,i+1); i += 1}
+        return (i,if fixed {pinned-1} else {pinned+1})
+    }
+    if tag == 201 && i > 0 && i != pinned {
+        docs.swap(i,i-1)
+        i -= 1
+    } else if tag == 202 && i+1 < docs.len() && i+1 != pinned {
+        docs.swap(i,i+1)
+        i += 1
+    }
+    (i,pinned)
+}
+
+// Remember disk paths only. A confirmed discard cannot revive unsaved text.
+fn forget_closed(mut paths: Vec<str>, path: str) {
+    if path.is_empty() {return}
+    for i in 0..paths.len() {
+        if paths[i] == path {let _ = paths.try_remove(i); return}
+    }
+}
+priv fn remember_closed(mut paths: Vec<str>, move path: str) {
+    if path.is_empty() {return}
+    forget_closed(mut paths,path)
+    if paths.len() >= 20 {let _ = paths.try_remove(0)}
+    paths.push(move path)
+}
+priv fn remove_document(mut docs: Vec<Doc>, mut paths: Vec<str>, active: u64, pinned: u64, i: u64) -> (u64,u64) {
+    let .Some(doc) = docs.try_remove(i) else {return (active,pinned)}
+    remember_closed(mut paths,move doc.path)
+    let pins = if i < pinned {pinned-1} else {pinned}
+    if docs.is_empty() {return (0,0)}
+    if i < active {return (active-1,pins)}
+    (std.num.min(active,docs.len()-1),pins)
+}
+fn drop_tab(mut s: State, i: u64) {
+    let a = s.active
+    let n = s.pinned
+    let (next,count) = remove_document(mut s.docs,mut s.closed_paths,a,n,i)
+    s.active = next
+    s.pinned = count
+}
+priv fn other_tabs(total: u64, active: u64, pinned: u64) -> Vec<u64> {
+    let targets = Vec.new<u64>()
+    let i = total
+    while i > pinned {
+        i -= 1
+        if i != active {targets.push(i)}
+    }
+    targets
+}
+priv fn close_others(mut s: State) needs { Mac, std.sys.Fs } {
+    // Resolve every dirty document first. Cancelling any prompt keeps all
+    // tabs in place, including those previously marked for discard.
+    let targets = other_tabs(s.docs.len(),s.active,s.pinned)
+    for i in targets {if !confirm_tab(mut s,i) {return}}
+    for i in targets {drop_tab(mut s,i)}
+    tabs(s)
+}
+fn tab_command(mut s: State, tag: u64) needs { Mac, std.sys.Fs } {
+    if tag >= 211 && tag <= 219 {
+        active_tab(mut s,tag-211)
+    } else if tag >= 200 && tag <= 202 {
+        if s.docs.is_empty() {return}
+        remember(mut s)
+        let a = s.active
+        let n = s.pinned
+        let (next,count) = reorder_tabs(mut s.docs,a,n,tag)
+        s.active = next
+        s.pinned = count
+        // The same document remains in the text view. Do not reset the
+        // insertion point, re-tokenize the buffer, or disturb an IME.
+        tabs(s)
+    } else if tag == 203 {
+        let path = s.closed_paths.pop() ?? ""
+        if !path.is_empty() {open_file(mut s,path)}
+    } else if tag == 204 {
+        close_others(mut s)
+    } else if tag == 205 {
+        new_doc(mut s)
+    }
+}
+
+// Fit a mixed group without shrinking every tab to a bare icon. At the
+// minimum width, the enclosing NSScrollView follows the active tab.
+priv fn tab_widths(available: f64, count: u64, fixed: u64) -> (f64,f64) {
+    if count == 0 {return (0.0,0.0)}
+    let pins = fixed.to_f64()
+    let regular = (count-fixed).to_f64()
+    let scale = std.num.clamp(available/(pins*142.0+regular*178.0),0.0,1.0)
+    let cap = std.num.max(84.0,available)
+    let small = std.num.min(cap,std.num.max(90.0,142.0*scale)).to_u64().to_f64()
+    let full = std.num.min(cap,std.num.max(108.0,178.0*scale)).to_u64().to_f64()
+    (small,full)
+}
+priv fn draw_tab(s: State, i: u64, x: f64, width: f64) needs { Mac } {
+    let u = s.ui
+    let d = s.docs[i]
+    let chosen = i == s.active
+    let fixed = i < s.pinned
+    let edited = dirty(d)
+    let bg = if chosen {BASE} else if fixed {0x1C212B} else {PANEL}
+    let item = panel(u.tabs,rect(x,0.0,width-1.0,42.0),bg)
+    if chosen {let _ = panel(item,rect(0.0,40.0,width-1.0,2.0),RED)}
+    if fixed && i+1 == s.pinned {let _ = panel(item,rect(width-2.0,7.0,1.0,28.0),0x414857)}
+    let info = file_row(d.name)
+    let ordinal = i+1
+    let description = "Pestaña $ordinal de ${s.docs.len()}, ${d.name}"
+    if chosen {description.push(", seleccionada")}
+    if fixed {description.push(", fijada")}
+    if edited {description.push(", con cambios sin guardar")}
+    let tooltip = if d.path.is_empty() {d.name.clone()} else {d.path.clone()}
+    if fixed {tooltip.push("  ·  Fijada")}
+    if edited {tooltip.push("  ·  Cambios sin guardar")}
+    let icon = if fixed {"pin.fill"} else {info.icon.clone()}
+    let title = if chosen && fixed {"Desfijar ${d.name}"} else {description.clone()}
+    let action = if chosen && fixed {200u64} else {1000+i}
+    let marker = button(item,u.inbox,action,rect(4.0,7.0,23.0,28.0),icon,title,if fixed {BLUE} else {info.ink})
+    if !fixed || !chosen {set(marker,c"setAccessibilityElement:",0)}
+    let dot: f64 = if edited && width >= 110.0 {10.0} else {0.0}
+    let t = text_button(item,u.inbox,1000+i,rect(29.0,4.0,width-57.0-dot,34.0),d.name,
+                        if chosen {TEXT} else {0xA5ADBC},if width < 125.0 {11.5} else {12.5},if chosen {0.28} else {0.08})
+    set(t,c"setLineBreakMode:",5)
+    set(t,c"setToolTip:",ns(tooltip))
+    set(t,c"setAccessibilityLabel:",ns(description))
+    if edited {
+        let spot = if dot > 0.0 {rect(width-35.0,17.5,7.0,7.0)} else {rect(20.0,9.0,7.0,7.0)}
+        let _ = panel(item,spot,RED,0,3.5)
+    }
+    let close = if edited {"Cerrar ${d.name} con cambios sin guardar"} else {"Cerrar ${d.name}"}
+    let _ = button(item,u.inbox,2000+i,rect(width-26.0,8.0,22.0,26.0),"xmark",close,
+                   if chosen {0xBAC2CE} else {FAINT})
+}
+fn tabs(s: State) needs { Mac } {
+    let u = s.ui
+    clear(u.tabs)
+    if s.docs.is_empty() {return}
+    let available = bounds(u.shelf).w
+    let (small,full) = tab_widths(available,s.docs.len(),s.pinned)
+    let total = s.pinned.to_f64()*small + (s.docs.len()-s.pinned).to_f64()*full
+    locate(u.tabs,rect(0.0,0.0,std.num.max(available,total),42.0))
+    let x = 0.0
+    let selected = rect(0.0,0.0,0.0,42.0)
+    for i in 0..s.docs.len() {
+        let width = if i < s.pinned {small} else {full}
+        draw_tab(s,i,x,width)
+        if i == s.active {selected = rect(x,0.0,width,42.0)}
+        x += width
+    }
+    let _ = Mac.box(u.tabs,sel(c"scrollRectToVisible:"),selected)
+    let d = s.docs[s.active]
+    let path = if d.path.is_empty() {"Sin guardar   ›   ${d.name}"} else if !s.root.is_empty() && d.path.starts_with("${s.root}/") {
+        let rel=std.path.relative(s.root,d.path).replace("/","   ›   ")
+        "${base_name(s.root)}   ›   $rel"
+    } else {d.path.replace("/", "   ›   ").trim()}
+    set(u.path,c"setStringValue:",ns(path))
+    set(u.path,c"setToolTip:",ns(if d.path.is_empty() {d.name.clone()} else {d.path.clone()}))
+    let pinned = s.active < s.pinned
+    let pin_help = if pinned {"Desfijar pestaña   ⌥⌘P"} else {"Fijar pestaña   ⌥⌘P"}
+    set(u.pin_button,c"setImage:",symbol(if pinned {"pin.fill"} else {"pin"},pin_help))
+    set(u.pin_button,c"setToolTip:",ns(pin_help))
+    set(u.pin_button,c"setAccessibilityLabel:",ns(pin_help))
+    set(u.pin_button,c"setContentTintColor:",color(if pinned {BLUE} else {FAINT}))
+    let group = if s.root.is_empty() {"BloodCode"} else {"${base_name(s.root)}   —   BloodCode"}
+    set(u.win,c"setTitle:",ns(group))
+    set(u.win,c"setDocumentEdited:",if dirty(d) {1} else {0})
+}
+
+test "tabs pin, unpin and move preserve the complete document including Unicode history" {
+    let docs: Vec<Doc> = [Doc{name:"A"},Doc{name:"B"},Doc{name:"C",text:"x🩸",base:"x",start:1,
+                    selection:2,scroll_y:625.0,scroll_x:38.0,has_viewport:true},Doc{name:"D"}]
+    record(mut docs[2].hist,"x","x🩸")
+    let (first,n) = reorder_tabs(mut docs,2,0,200)
+    assert first == 0 && n == 1 && docs[first].name == "C"
+    assert docs[1].name == "A" && docs[2].name == "B"
+    let (second,m) = reorder_tabs(mut docs,3,n,200)
+    assert second == 1 && m == 2 && docs[second].name == "D"
+    let (blocked,_) = reorder_tabs(mut docs,1,m,202)
+    let (blocked2,_) = reorder_tabs(mut docs,2,m,201)
+    assert blocked == 1 && blocked2 == 2
+    let (moved,_) = reorder_tabs(mut docs,1,m,201)
+    assert moved == 0 && docs[1].name == "C"
+    let (unfixed,k) = reorder_tabs(mut docs,0,m,200)
+    assert unfixed == 1 && k == 1 && docs[0].name == "C"
+    let (right,_) = reorder_tabs(mut docs,1,k,202)
+    assert right == 2 && docs[2].name == "D"
+    assert dirty(docs[0]) && docs[0].selection == 2 && docs[0].start == 1
+    assert docs[0].scroll_x == 38.0 && docs[0].scroll_y == 625.0 && docs[0].has_viewport
+    assert undo_edit(mut docs[0].hist,"x🩸") == "x"
+    assert redo_edit(mut docs[0].hist,"x") == "x🩸"
+}
+
+test "tabs closing inactive keeps the active document and adjusts the pinned prefix" {
+    let docs: Vec<Doc> = [Doc{name:"A",path:"/a"},Doc{name:"B",path:"/b"},Doc{name:"C",path:"/c"},Doc{name:"D"}]
+    let closed = Vec.new<str>()
+    let (i,n) = remove_document(mut docs,mut closed,2,2,0)
+    assert i == 1 && n == 1 && docs[i].name == "C"
+    let (j,m) = remove_document(mut docs,mut closed,i,n,2)
+    assert j == i && m == n && docs[j].name == "C"
+    assert closed.len() == 1 && closed[0] == "/a"
+    let (last,_) = remove_document(mut docs,mut closed,j,m,j)
+    assert last == 0 && docs[last].name == "B"
+    let (empty,pins) = remove_document(mut docs,mut closed,last,m,last)
+    assert docs.is_empty() && empty == 0 && pins == 0
+    assert closed.pop()? == "/b" && closed.pop()? == "/c"
+}
+
+test "tabs close others skips all pins and removes from the end" {
+    assert other_tabs(5,3,2) == [4u64,2]
+    assert other_tabs(5,0,2) == [4u64,3,2]
+    assert other_tabs(1,0,0).is_empty()
+    assert other_tabs(2,1,2).is_empty()
+    assert other_tabs(0,0,0).is_empty()
+}
+test "tabs closed paths are bounded, per-window, unique and never include untitled text" {
+    let closed = Vec.new<str>()
+    for n in 0..26u64 {remember_closed(mut closed,"/work/file-$n")}
+    remember_closed(mut closed,"")
+    assert closed.len() == 20 && closed[0] == "/work/file-6"
+    remember_closed(mut closed,"/work/file-12")
+    assert closed.len() == 20 && closed.pop()? == "/work/file-12"
+    forget_closed(mut closed,"/work/file-25")
+    assert closed.pop()? == "/work/file-24"
+    let (small,regular) = tab_widths(310.0,3,1)
+    assert small+2.0*regular <= 310.0 && small >= 84.0 && regular >= 100.0
+    let (_,tiny) = tab_widths(94.0,1,0)
+    assert tiny == 94.0
+}
+
+test "tabs every pin boundary retains relative order and active identity" {
+    for count in 1u64..10u64 {
+        for n in 0u64..=count {
+            for active in 0u64..count {
+                let docs = Vec.new<Doc>()
+                for i in 0u64..count {docs.push(Doc{name:"$i"})}
+                let (index,pins) = reorder_tabs(mut docs,active,n,200)
+                assert docs[index].name == "$active" && docs.len() == count
+                if active < n {assert index == pins && pins == n-1}
+                else {assert index == n && pins == n+1}
+                let next = 0u64
+                for k in 0u64..count {
+                    if k == index {continue}
+                    if next == active {next += 1}
+                    assert docs[k].name == "$next"
+                    next += 1
+                }
+            }
+        }
+    }
+}
+test "tabs discarded content never masks fresh disk data" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/sample.blood","saved")?
+        let docs: Vec<Doc> = [Doc{name:"sample.blood",path:"/sample.blood",base:"saved",text:"discarded"}]
+        let closed = Vec.new<str>()
+        let _ = remove_document(mut docs,mut closed,0,0,0)
+        std.sys.write_text("/sample.blood","external edit")?
+        let path = closed.pop()?
+        assert path == "/sample.blood" && docs.is_empty()
+        assert read_page(path).text == "external edit"
+    }
+}

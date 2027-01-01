@@ -1,0 +1,77 @@
+namespace bloodcode
+
+// Index only manifest names and folder entries, never parse, evaluate or
+// trust the contents of project extensions. Keep a short local report.
+priv fn visible_plugin_name(name:str) -> bool {
+    if name.is_empty() || name.len()>72 || name.starts_with(".") {return false}
+    for c in name.chars() {
+        if c<32 || (c>=127 && c<=159) || c==0x2028 || c==0x2029 ||
+            (c>=0x202A && c<=0x202E) || (c>=0x2066 && c<=0x2069) {return false}
+    }
+    true
+}
+priv fn plugin_dir(base:str, rel:str, mode:u64) -> Vec<str> needs {std.sys.Fs} {
+    let labels=Vec.new<str>()
+    if !discover_marker(base,rel) {return labels}
+    let dir=std.path.join(base,rel)
+    let st=try {std.sys.Fs.lstat(dir)?} catch {std.sys.IoError{..}=>return labels}
+    if !(st.kind is .Dir) || st.len>131072 {return labels}
+    let entries=std.sys.Fs.list(dir) ?? Vec.new<std.sys.DirEntry>()
+    for i in 0..std.num.min(entries.len(),192u64) {
+        let e=entries[i]
+        if !visible_plugin_name(e.name) {continue}
+        if mode==0 && e.kind is .Dir && discover_marker(dir,"${e.name}/SKILL.md") {
+            labels.push(e.name.clone())
+        } else if mode==1 && e.kind is .File &&
+            (e.name.ends_with(".js") || e.name.ends_with(".ts") || e.name.ends_with(".mjs")) {
+            labels.push(e.name.clone())
+        } else if mode==2 && e.kind is .Dir {
+            if discover_marker(dir,"${e.name}/.claude-plugin/plugin.json") ||
+               discover_marker(dir,"${e.name}/.codex-plugin/plugin.json") ||
+               discover_marker(dir,"${e.name}/plugin.json") {labels.push(e.name.clone())}
+        } else if mode==3 && e.kind is .Dir {
+            let name=std.text.lower(e.name)
+            if (name.starts_with("openai.chatgpt-") || name.starts_with("anthropic.claude-code-") ||
+                name.starts_with("sst-dev.opencode-") || name.starts_with("opencode.opencode-") ||
+                name.starts_with("google.geminicodeassist-")) && discover_marker(dir,"${e.name}/package.json") {
+                labels.push(e.name.clone())
+            }
+        }
+        if labels.len()>=6 {break}
+    }
+    labels.sort()
+    labels
+}
+fn plugin_report(root:str, user:str) -> str needs {std.sys.Fs} {
+    let groups=Vec.new<str>()
+    for place in [("Proyecto",root.clone()),("Usuario",user.clone())] {
+        if !discover_dir(place.1) {continue}
+        for item in [(".claude/skills",0u64),(".codex/skills",0u64),(".agents/skills",0u64),(".opencode/skills",0u64),
+                     (".opencode/plugins",1u64),(".opencode/plugin",1u64),(".config/opencode/plugins",1u64),
+                     (".codex/plugins",2u64),(".claude/plugins",2u64),("plugins",2u64),
+                     (".vscode/extensions",3u64),(".cursor/extensions",3u64),(".antigravity/extensions",3u64)] {
+            if place.0=="Usuario" && item.0=="plugins" {continue}
+            let names=plugin_dir(place.1,item.0,item.1)
+            if !names.is_empty() {
+                let names_list=std.text.join(names,", ")
+                groups.push("${place.0}   ·   ${item.0}\n$names_list")
+            }
+        }
+    }
+    if groups.is_empty() {"Sin manifiestos reconocidos en las rutas examinadas."}
+    else {std.text.join(groups,"\n\n")}
+}
+test "plugin reports list declarative markers without executing or reading plugins" {
+    provide {std.sys.MemFs} {
+        std.sys.Fs.make_dir_all("/app/.claude/skills/revision")?
+        std.sys.write_text("/app/.claude/skills/revision/SKILL.md","private-instructions")?
+        std.sys.Fs.make_dir_all("/app/.opencode/plugins")?
+        std.sys.write_text("/app/.opencode/plugins/hook.ts","private-instructions")?
+        std.sys.Fs.make_dir_all("/home/.vscode/extensions/openai.chatgpt-1")?
+        std.sys.write_text("/home/.vscode/extensions/openai.chatgpt-1/package.json","private-instructions")?
+        std.sys.Fs.symlink("/app/.opencode/plugins/hook.ts","/app/.opencode/plugins/ignored.ts")?
+        let r=plugin_report("/app","/home")
+        assert r.contains("revision") && r.contains("hook.ts") && r.contains("openai.chatgpt-1")
+        assert !r.contains("private-instructions") && !r.contains("ignored.ts")
+    }
+}

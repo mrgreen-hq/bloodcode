@@ -1,0 +1,227 @@
+namespace bloodcode
+
+/// An in-memory comparison of two snapshots of the same indexed project.
+/// It reports changes during a run. Other programs may also change files.
+pub struct FileChange { path: str, label: str, patch: str }
+pub struct ChangeSet { items: Vec<FileChange> = [], partial: bool = false }
+
+priv struct FileSample {
+    path: str,
+    size: u64,
+    modified: i64,
+    text: Option<str> = .None,
+}
+
+pub struct Baseline {
+    priv root: str = "",
+    priv samples: Vec<FileSample> = [],
+    priv partial: bool = false,
+    priv uncertain: bool = false,
+    priv frontier: str = "",
+}
+
+priv const CHANGE_COUNT: u64 = 3000
+priv const CHANGE_INPUT: u64 = 5242880
+priv const CHANGE_OUTPUT: u64 = 1048576
+priv const CHANGE_FILE: u64 = 98304
+
+// Only indexed, nonhidden, regular files under the project. Check all parent
+// directories again because a task can replace a directory with a symlink.
+priv fn change_path(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    if rel.is_empty() || rel.contains("\0") || rel.contains("\r") ||
+       rel.contains("\n") || rel.contains("\t") { return false }
+    let cursor = root.clone()
+    let pieces = rel.split("/")
+    for i in 0..pieces.len() {
+        let part = pieces[i]
+        if part.is_empty() || part.starts_with(".") { return false }
+        if i + 1 < pieces.len() {
+            cursor = std.path.join(cursor, part)
+            let st = try { std.sys.Fs.lstat(cursor)? } catch { std.sys.IoError { .. } => return false }
+            if !(st.kind is .Dir) { return false }
+        }
+    }
+    true
+}
+
+priv fn change_source(rel: str) -> bool {
+    let name = std.text.ascii_lower_str(std.path.file_name(rel) ?? "")
+    if name.contains("secret") || name.contains("credential") || name.contains("token") ||
+       name.contains("password") || name == "auth.json" || name == "config.local.json" { return false }
+    if name == "makefile" || name == "dockerfile" || name == "readme" { return true }
+    let ext = std.path.extension(name) ?? ""
+    match ext {
+        "blood" | "rs" | "swift" | "c" | "cc" | "cpp" | "m" | "mm" | "h" | "hpp" |
+        "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" | "json" | "jsonc" | "html" |
+        "css" | "less" | "scss" | "vue" | "svelte" | "py" | "go" | "rb" | "php" |
+        "kt" | "java" | "cs" | "sql" | "scala" | "zig" | "lua" | "dart" | "r" |
+        "sh" | "bash" | "zsh" | "fish" | "md" | "mdx" | "txt" | "rst" | "toml" |
+        "yaml" | "yml" | "xml" | "ini" | "plist" | "graphql" | "proto" => true,
+        _ => false,
+    }
+}
+
+priv fn change_read(path: str, bytes: u64) -> Option<str> needs { std.sys.Fs } {
+    let raw = try { std.sys.Fs.read_regular_bounded_nofollow(path, bytes)? }
+        catch { std.sys.IoError { .. } => return .None }
+    let text = try { std.bytes.Bytes.into_str(move raw)? }
+        catch { std.Malformed { .. } => return .None }
+    if text.contains("\0") { return .None }
+    .Some(move text)
+}
+
+/// Supply the sorted relative paths returned by files(root). Remember exactly
+/// which prefix of the list was covered so index shifts cannot invent changes.
+pub fn baseline(root: str, paths: Vec<str>) -> Baseline needs { std.sys.Fs } {
+    let state = Baseline { root: root.clone() }
+    if root.is_empty() { state.partial = true; state.uncertain = true; return state }
+    let n = std.num.min(paths.len(), CHANGE_COUNT)
+    if n < paths.len() {
+        state.partial = true
+        state.frontier = paths[n - 1].clone()
+    }
+    // At the project index ceiling the original walk may itself be incomplete.
+    if paths.len() >= 50000 { state.uncertain = true }
+    let remaining = CHANGE_INPUT
+    for i in 0..n {
+        let rel = paths[i]
+        if !change_path(root, rel) { continue }
+        let full = std.path.join(root, rel)
+        let info = try { std.sys.Fs.lstat(full)? } catch {
+            std.sys.IoError { .. } => { state.partial = true; state.uncertain = true; continue }
+        }
+        if !(info.kind is .File) { continue }
+        let sample = FileSample { path: rel.clone(), size: info.len, modified: info.modified.ns }
+        if info.len <= CHANGE_FILE && change_source(rel) {
+            if info.len <= remaining {
+                remaining -= info.len
+                sample.text = change_read(full, info.len)
+            } else { state.partial = true }
+        }
+        state.samples.push(move sample)
+    }
+    state
+}
+
+priv fn change_seen(snapshot: Baseline, path: str) -> bool {
+    !snapshot.uncertain && (snapshot.frontier.is_empty() || path <= snapshot.frontier)
+}
+
+priv fn change_append(mut result: ChangeSet, mut budget: u64, path: str, label: str, old: Option<str>, new: Option<str>) {
+    let preview = "Sin vista previa de texto para este tipo de archivo, tamaño o codificación."
+    if old is .Some(a) && new is .Some(b) {
+        if a == b {
+            preview = "Archivo vacío."
+        } else if budget == 0 {
+            result.partial = true
+            preview = "Vista omitida por el límite de memoria de la revisión."
+        } else {
+            let patch = diff_text(path, a, b)
+            if patch.len() <= budget {
+                budget -= patch.len()
+                preview = move patch
+            } else {
+                result.partial = true
+                preview = "Vista omitida por el límite de memoria de la revisión."
+            }
+        }
+    }
+    result.items.push(FileChange { path: path.clone(), label: label.clone(), patch: preview })
+}
+
+/// Merge two sorted snapshots in linear time. A source with text on both sides
+/// uses exact bytes, even if the modification time lacks subsecond resolution.
+pub fn changed_files(root: str, before: Baseline, paths: Vec<str>) -> ChangeSet needs { std.sys.Fs } {
+    if before.root != root || root.is_empty() { return ChangeSet { partial: true } }
+    let after = baseline(root, paths)
+    let result = ChangeSet { partial: before.partial || after.partial }
+    let old = before.samples
+    let new = after.samples
+    // Reserve 96 bytes per potential fallback so even 6,000 metadata-only
+    // changes fit alongside retained previews within the same 1 MiB budget.
+    let budget = CHANGE_OUTPUT - 96 * (old.len() + new.len())
+    let i = 0u64
+    let j = 0u64
+    while i < old.len() || j < new.len() {
+        if j == new.len() || (i < old.len() && old[i].path < new[j].path) {
+            let a = old[i]
+            if change_seen(after, a.path) {
+                let full = std.path.join(root, a.path)
+                let removed = try { let _ = std.sys.Fs.lstat(full)?; false } catch {
+                    std.sys.IoError { kind: .NotFound, .. } => true,
+                    std.sys.IoError { .. } => false,
+                }
+                if removed {
+                    change_append(mut result, mut budget, a.path, "Eliminado", a.text, .Some(""))
+                } else { result.partial = true }
+            }
+            i += 1
+        } else if i == old.len() || new[j].path < old[i].path {
+            let b = new[j]
+            if change_seen(before, b.path) {
+                change_append(mut result, mut budget, b.path, "Creado", .Some(""), b.text)
+            }
+            j += 1
+        } else {
+            let a = old[i]
+            let b = new[j]
+            let changed = if a.text is .Some(x) && b.text is .Some(y) {
+                x != y
+            } else { a.size != b.size || a.modified != b.modified }
+            if changed { change_append(mut result, mut budget, b.path, "Modificado", a.text, b.text) }
+            i += 1
+            j += 1
+        }
+    }
+    result
+}
+
+test "changes merge added deleted modified and stable paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/src")?
+        std.sys.write_text("/p/old.md", "gone\n")?
+        std.sys.write_text("/p/src/main.blood", "let x = 1\n")?
+        std.sys.write_text("/p/z.swift", "keep")?
+        let first = baseline("/p", files("/p"))
+        std.sys.Fs.remove("/p/old.md")?
+        std.sys.write_text("/p/added.rs", "🩸\n")?
+        std.sys.write_text("/p/src/main.blood", "let x = 2\n")?
+        std.sys.write_text("/p/z.swift", "keep")?
+        let report = changed_files("/p", first, files("/p"))
+        assert !report.partial
+        assert report.items.len() == 3
+        assert report.items[0].path == "added.rs" && report.items[0].label == "Creado"
+        assert report.items[0].patch.contains("+🩸")
+        assert report.items[1].label == "Eliminado" && report.items[1].patch.contains("-gone")
+        assert report.items[2].path == "src/main.blood" && report.items[2].label == "Modificado"
+        assert report.items[2].patch.contains("-let x = 1\n+let x = 2\n")
+    }
+}
+
+test "changes skip hidden paths and symlinks and preserve metadata for binaries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p/.ignored")?
+        let first = baseline("/p", [])
+        std.sys.write_text("/p/.ignored/x.txt", "hidden")?
+        std.sys.write_text("/p/.env", "hidden")?
+        std.sys.write_text("/p/raw.bin", "\0")?
+        std.sys.Fs.symlink("/p/raw.bin", "/p/sample.txt")?
+        std.sys.Fs.symlink("/p/.ignored", "/p/linked")?
+        let report = changed_files("/p", first, [".env", ".ignored/x.txt", "linked/x.txt", "raw.bin", "sample.txt"])
+        assert report.items.len() == 1
+        assert report.items[0].path == "raw.bin" && report.items[0].patch.contains("Sin vista previa")
+        assert changed_files("/other", first, []).partial
+    }
+}
+
+test "changes do not infer added files beyond a truncated prefix" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/p")?
+        std.sys.write_text("/p/z.txt", "previously unobserved")?
+        let first = Baseline { root: "/p", partial: true, frontier: "m.txt" }
+        let report = changed_files("/p", first, ["z.txt"])
+        assert report.partial && report.items.is_empty()
+        let changed = baseline("/p", Vec.filled<str>(3001, ".ignored"))
+        assert changed.partial
+    }
+}

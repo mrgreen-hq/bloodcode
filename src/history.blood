@@ -1,0 +1,167 @@
+namespace bloodcode
+
+// Keep only the two changed spans. Byte offsets are always scalar boundaries;
+// the cursor exported to Cocoa is measured in UTF-16 code units.
+priv struct EditSpan {
+    prefix: u64,
+    suffix: u64,
+    removed: str,
+    inserted: str,
+}
+
+pub struct History {
+    priv changes: std.VecDeque<EditSpan> = std.VecDeque.new<EditSpan>(),
+    priv applied: u64 = 0,
+    priv bytes: u64 = 0,
+    priv cursor: u64 = 0,
+}
+
+priv const HISTORY_MAX_BYTES: u64 = 8388608
+priv const HISTORY_MAX_STEPS: u64 = 500
+
+priv fn edit_suffix(before: str, after: str, prefix: u64) -> u64 {
+    let max_len = std.num.min(before.len(), after.len()) - prefix
+    let count = 0u64
+    // Skip common tails in eight-byte windows, then finish at byte granularity.
+    while count + 8 <= max_len {
+        let a = std.bytes.load_u64_le(before, before.len() - count - 8)
+        let b = std.bytes.load_u64_le(after, after.len() - count - 8)
+        if a != b { break }
+        count += 8
+    }
+    while count < max_len && before.byte(before.len() - count - 1) == after.byte(after.len() - count - 1) {
+        count += 1
+    }
+    // Two different Unicode scalars may share some continuation bytes.
+    while count > 0 && !before.is_char_boundary(before.len() - count) { count -= 1 }
+    count
+}
+
+/// Append a single edit. A fresh branch drops its redo tail. A delta larger
+/// than the budget is an explicit history boundary, never a partial edit.
+pub fn record(mut h: History, before: str, after: str) {
+    let common = std.bytes.common_prefix_len(before, after)
+    if common == before.len() && common == after.len() { return }
+    let prefix = before.floor_char_boundary(common)
+    let suffix = edit_suffix(before, after, prefix)
+    let old_stop = before.len() - suffix
+    let new_stop = after.len() - suffix
+    let cost = (old_stop - prefix) + (new_stop - prefix)
+    if cost > HISTORY_MAX_BYTES {
+        h.changes.clear()
+        h.bytes = 0
+        h.applied = 0
+        h.cursor = 0
+        return
+    }
+    while h.changes.len() > h.applied {
+        let .Some(tail) = h.changes.pop_back() else { break }
+        h.bytes -= tail.removed.len() + tail.inserted.len()
+    }
+    while h.changes.len() >= HISTORY_MAX_STEPS || h.bytes + cost > HISTORY_MAX_BYTES {
+        let .Some(first) = h.changes.pop_front() else { break }
+        h.bytes -= first.removed.len() + first.inserted.len()
+    }
+    h.changes.push_back(EditSpan {
+        prefix, suffix,
+        removed: before[prefix..old_stop].clone(),
+        inserted: after[prefix..new_stop].clone(),
+    })
+    h.bytes += cost
+    h.applied = h.changes.len()
+}
+
+priv fn edit_apply(text: str, span: EditSpan, old: str, new: str) -> Option<str> {
+    let end = span.prefix + old.len()
+    if text.len() != end + span.suffix || !text.is_char_boundary(span.prefix) ||
+       !text.is_char_boundary(end) || !std.text.matches_at(text, span.prefix, old) {
+        return .None
+    }
+    let result = std.text.Builder.with_capacity(span.prefix + new.len() + span.suffix)
+    result.push_str_range(text, 0, span.prefix)
+    result.push_str(new)
+    result.push_str_range(text, end, span.suffix)
+    .Some(std.text.Builder.finish(move result))
+}
+
+pub fn undo_edit(mut h: History, text: str) -> str {
+    if h.applied == 0 { return text.clone() }
+    let .Some(span) = h.changes.get(h.applied - 1) else { return text.clone() }
+    let .Some(out) = edit_apply(text, span, span.inserted, span.removed) else { return text.clone() }
+    h.applied -= 1
+    h.cursor = line_units(out, 0, span.prefix + span.removed.len())
+    out
+}
+
+pub fn redo_edit(mut h: History, text: str) -> str {
+    let .Some(span) = h.changes.get(h.applied) else { return text.clone() }
+    let .Some(out) = edit_apply(text, span, span.removed, span.inserted) else { return text.clone() }
+    h.applied += 1
+    h.cursor = line_units(out, 0, span.prefix + span.inserted.len())
+    out
+}
+
+/// Desired insertion point after a successful undo or redo.
+pub fn history_position(h: History) -> u64 { h.cursor }
+
+test "history undo redo handles shared UTF-8 prefixes and suffixes" {
+    let h = History {}
+    record(mut h, "👩x😀tail", "👩x😁tail")
+    assert h.bytes == 8
+    assert undo_edit(mut h, "👩x😁tail") == "👩x😀tail"
+    assert history_position(h) == 5
+    assert redo_edit(mut h, "👩x😀tail") == "👩x😁tail"
+    assert history_position(h) == 5
+    // é and © share their last byte.
+    record(mut h, "👩x😁tail", "é!!")
+    record(mut h, "é!!", "©!!")
+    assert undo_edit(mut h, "©!!") == "é!!"
+    assert history_position(h) == 1
+    assert undo_edit(mut h, "é!!") == "👩x😁tail"
+}
+
+test "history supports insertion deletion and branches" {
+    let h = History {}
+    assert undo_edit(mut h, "") == ""
+    assert redo_edit(mut h, "x") == "x"
+    record(mut h, "ab", "a😀b")
+    assert undo_edit(mut h, "a😀b") == "ab"
+    assert history_position(h) == 1
+    record(mut h, "ab", "ab")
+    assert redo_edit(mut h, "ab") == "a😀b"
+    assert history_position(h) == 3
+    record(mut h, "a😀b", "a😀")
+    assert undo_edit(mut h, "a😀") == "a😀b"
+    assert history_position(h) == 4
+    record(mut h, "a😀b", "a😀c")
+    assert redo_edit(mut h, "a😀c") == "a😀c"
+    assert undo_edit(mut h, "a😀c") == "a😀b"
+    assert undo_edit(mut h, "a😀b") == "ab"
+    assert h.bytes == 6
+}
+
+test "history evicts oldest entries and rejects a stale changed span" {
+    let h = History {}
+    for i in 0..510u64 {
+        let next = i + 1
+        record(mut h, "$i", "$next")
+    }
+    assert h.changes.len() == 500
+    assert undo_edit(mut h, "999") == "999"
+    let value = "510"
+    for _ in 0..500u64 { value = undo_edit(mut h, value) }
+    assert value == "10"
+    assert undo_edit(mut h, value) == "10"
+    assert redo_edit(mut h, value) == "11"
+}
+
+test "history tracks small edits inside large lines as deltas" {
+    let h = History {}
+    let before = "a0123456789€💡abcdefghijklmnopqrstuvwxyz0123456789"
+    let after = "a🩸0123456789€💡abcdefghijklmnopqrstuvwxyz0123456789"
+    record(mut h, before, after)
+    assert h.bytes == 4
+    assert undo_edit(mut h, after) == before
+    assert redo_edit(mut h, before) == after
+    assert history_position(h) == 3
+}

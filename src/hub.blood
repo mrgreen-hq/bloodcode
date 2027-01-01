@@ -1,0 +1,194 @@
+namespace bloodcode
+
+struct Lane {
+    provider: Provider, model: str = "", prompt: str = "", job: Job = Job {},
+    custom: str = "", log: str = "", last: str = "", config_path: str = "",
+    editing: bool = false, stopped: bool = false, version: bool = false, folder: str = "",
+    flow_step: u64 = 99
+}
+struct Hub {
+    link: Connection = Connection{},
+    lanes: Vec<Lane> = [], active: u64 = 0, visible: bool = true, managing: bool = false,
+    home: str = "", registry: str = "", servers: Vec<Server> = [], current_server: u64 = 0,
+    pane: u64 = 0, body: u64 = 0, output: u64 = 0, model: u64 = 0, prompt: u64 = 0,
+    heading: u64 = 0, edit: u64 = 0, context: u64 = 0, send: u64 = 0, banner: u64 = 0,
+    states: Vec<u64> = [], marks: Vec<u64> = [], manager: u64 = 0, mcp_list: u64 = 0,
+    server_name: u64 = 0, server_address: u64 = 0, server_args: u64 = 0, toggle: u64 = 0,
+    server_status: u64 = 0, remove: u64 = 0, stop: u64 = 0, settings: u64 = 0
+}
+fn prefs(key: str) -> str needs { Mac } {
+    string_of(one(get(cls(c"NSUserDefaults"),c"standardUserDefaults"),c"stringForKey:",ns(key)))
+}
+fn store_pref(key: str, value: str) needs { Mac } {
+    let defaults = get(cls(c"NSUserDefaults"),c"standardUserDefaults")
+    let _ = Mac.two(defaults,sel(c"setObject:forKey:"),ns(value),ns(key))
+}
+fn live(h: Hub) -> bool {
+    for lane in h.lanes {if lane.job.running {return true}}
+    false
+}
+fn executable(lane: Lane) -> str {
+    if lane.custom != "" {lane.custom.clone()} else {lane.provider.path.clone()}
+}
+priv fn box_text(p: u64, f: Rect, edit: bool, mask: u64, ink: u64, mono: bool = false) -> u64 needs { Mac } {
+    let outer = panel(p,f,ink,mask,8.0)
+    let sc = scroll_area(outer,rect(3.0,4.0,f.w-6.0,f.h-8.0),18,false,true,ink)
+    let tv = textbox(sc,false)
+    set(tv,c"setAlignment:",0)
+    set(tv,c"setEditable:",if edit {1} else {0})
+    set(tv,c"setSelectable:",1)
+    if edit {set(tv,c"setAllowsUndo:",1)}
+    set(tv,c"setBackgroundColor:",color(ink))
+    set(tv,c"setTextColor:",color(TEXT))
+    set(tv,c"setFont:",font(if mono {12.0} else {13.0},0.0,mono))
+    set(tv,c"setAccessibilityLabel:",ns(if edit {"Escribir texto"} else {"Salida del agente"}))
+    Mac.point(tv,sel(c"setTextContainerInset:"),Pair{x:4.0,y:4.0})
+    set(tv,c"setAutoresizingMask:",2)
+    tv
+}
+fn pill(p: u64, inbox: u64, tag: u64, f: Rect, title: str, bg: u64, fg: u64, mask: u64 = 0) -> u64 needs { Mac } {
+    let pad = panel(p,f,bg,mask,6.0)
+    let b = text_button(pad,inbox,tag,rect(0.0,0.0,f.w,f.h),title,fg,12.0,0.28)
+    set(b,c"setAlignment:",1)
+    b
+}
+fn switch_box(p: u64, f: Rect, title: str) -> u64 needs { Mac } {
+    let b = view(c"NSButton",p,f)
+    set(b,c"setButtonType:",3)
+    set(b,c"setTitle:",ns(title))
+    set(b,c"setFont:",font(12.0))
+    set(b,c"setState:",0)
+    b
+}
+fn hub_setup(u: Shell, home: str) -> Hub needs { Mac, std.sys.Fs } {
+    let root = get(u.win,c"contentView")
+    let h = bounds(root).h - 70.0
+    let outer = panel(root,rect(bounds(root).w-340.0,25.0,340.0,h),PANEL,17)
+    let _ = panel(outer,rect(0.0,0.0,1.0,h),BORDER,16)
+    let _ = button(outer,u.inbox,51,rect(12.0,h-35.0,24.0,28.0),"sparkles","Agentes  ⌘L",RED,8)
+    let _ = label(outer,rect(41.0,h-33.0,87.0,22.0),"Agentes",TEXT,15.0,0.32,8)
+    let _ = pill(outer,u.inbox,25,rect(127.0,h-34.0,84.0,25.0),"Cambios",0x2B303B,TEXT,8)
+    let _ = pill(outer,u.inbox,52,rect(217.0,h-34.0,68.0,25.0),"MCP",0x2B303B,TEXT,8)
+    let _ = button(outer,u.inbox,50,rect(295.0,h-35.0,32.0,28.0),"sidebar.right","Ocultar agentes  ⇧⌘L",FAINT,8)
+    let _ = panel(outer,rect(1.0,h-43.0,339.0,1.0),BORDER,10)
+    let y = h-44.0
+    let body = panel(outer,rect(1.0,0.0,339.0,y),PANEL,18)
+    let mut_hub = Hub{pane:outer,body,home:home.clone(),registry:std.path.join(home,"Library/Application Support/BloodCode/servers.json")}
+    let list = providers(home)
+    list.push(Provider{name:"API · local",path:"",hint:"API o servidor local de este proyecto"})
+    let titles = ["sparkle","terminal","triangle","command","network"]
+    let colors = [0xF19269u64,0xA8DDC9,0x79B7FF,0xC2A1FF,0x90DDCE]
+    for i in 0..5u64 {
+        let provider = list[i].clone()
+        mut_hub.lanes.push(Lane{provider,model:prefs("model.$i"),custom:prefs("cli.$i")})
+        let box = panel(body,rect(12.0,y-33.0-i.to_f64()*28.0,315.0,27.0),PANEL,8,6.0)
+        mut_hub.marks.push(box)
+        let _ = button(box,u.inbox,60+i,rect(4.0,1.0,28.0,25.0),titles[i],list[i].name,colors[i])
+        let _ = text_button(box,u.inbox,60+i,rect(36.0,0.0,135.0,27.0),list[i].name,TEXT,13.0,0.24)
+        let status = text_button(box,u.inbox,60+i,rect(174.0,0.0,131.0,27.0),"",FAINT,11.0)
+        set(status,c"setAlignment:",2)
+        mut_hub.states.push(status)
+    }
+    let _ = panel(body,rect(14.0,y-149.0,311.0,1.0),BORDER,8)
+    let _ = label(body,rect(17.0,y-177.0,90.0,19.0),"Modelo",FAINT,12.0,0.22,8)
+    let model_bg = panel(body,rect(79.0,y-182.0,213.0,29.0),0x232630,8,6.0)
+    mut_hub.model = input_box(model_bg,rect(8.0,4.0,197.0,20.0),"Por defecto del cliente")
+    mut_hub.settings = button(body,u.inbox,57,rect(296.0,y-182.0,30.0,29.0),"slider.horizontal.3","Elegir ejecutable y guardar modelo",FAINT,8)
+    mut_hub.heading = label(body,rect(17.0,y-216.0,135.0,18.0),"ACTIVIDAD",FAINT,10.5,0.40,8)
+    let _ = button(body,u.inbox,68,rect(154.0,y-220.0,30.0,28.0),"arrowshape.turn.up.right","Pasar respuesta a otro agente  ⇧⌘J",BLUE,8)
+    let _ = button(body,u.inbox,59,rect(189.0,y-220.0,30.0,28.0),"arrow.left.arrow.right","Comparar el editor con el disco",FAINT,8)
+    let _ = button(body,u.inbox,55,rect(222.0,y-220.0,30.0,28.0),"stethoscope","Comprobar versión sin enviar código",FAINT,8)
+    let _ = button(body,u.inbox,58,rect(258.0,y-220.0,30.0,28.0),"doc.on.doc","Copiar salida",FAINT,8)
+    let _ = button(body,u.inbox,56,rect(294.0,y-220.0,30.0,28.0),"arrow.down.doc","Recargar archivo desde el disco",FAINT,8)
+    mut_hub.output = box_text(body,rect(13.0,208.0,313.0,y-435.0),false,18,0x101216,true)
+    mut_hub.banner = label(body,rect(16.0,181.0,307.0,18.0),"",FAINT,11.5)
+    let _ = label(body,rect(16.0,155.0,67.0,19.0),"Tarea",TEXT,13.0,0.26)
+    let _ = text_button(body,u.inbox,65,rect(105.0,155.0,65.0,24.0),"Explicar",BLUE,11.5)
+    let _ = text_button(body,u.inbox,66,rect(181.0,155.0,65.0,24.0),"Revisar",BLUE,11.5)
+    let _ = text_button(body,u.inbox,67,rect(259.0,155.0,65.0,24.0),"Pruebas",BLUE,11.5)
+    mut_hub.prompt = box_text(body,rect(13.0,75.0,313.0,79.0),true,2,0x232630)
+    set(mut_hub.prompt,c"setAccessibilityLabel:",ns("Tarea para el agente"))
+    mut_hub.context = switch_box(body,rect(15.0,46.0,173.0,22.0),"Adjuntar selección")
+    mut_hub.edit = switch_box(body,rect(198.0,46.0,130.0,22.0),"Permitir edición")
+    mut_hub.stop = pill(body,u.inbox,54,rect(13.0,10.0,85.0,28.0),"Detener",0x2B303B,TEXT)
+    mut_hub.send = pill(body,u.inbox,53,rect(108.0,10.0,218.0,28.0),"Ejecutar    ⌘↩",0xD63E59,0xFFFFFF)
+    if home != "" {mut_hub.servers = servers_load(mut_hub.registry)}
+    mcp_setup(mut mut_hub,u,y)
+    connection_setup(mut mut_hub,u,y)
+    let preferred = std.num.parse_u64(prefs("lastAgent")) ?? 0
+    mut_hub.active = if preferred < 4 {preferred} else {0}
+    mut_hub
+}
+fn banner(h: Hub, msg: str) needs { Mac } {
+    set(h.banner,c"setStringValue:",ns(msg))
+    set(h.banner,c"setToolTip:",ns(msg))
+}
+fn traffic(h: Hub) needs { Mac } {
+    let api_title = ns(if h.link.ready {h.link.title.clone()} else {"Configurar  +"})
+    for i in 0..5u64 {
+        let lane = h.lanes[i]
+        let state = if lane.job.running { if lane.stopped {"Deteniendo…"} else {"En curso  ●"} }
+            else if lane.stopped {"Detenido"}
+            else if lane.job.error != "" {"Error de inicio"}
+            else if lane.version && lane.job.status == 0 {"CLI verificada ✓"}
+            else if lane.last != "" { if lane.job.status == 0 {"Finalizado"} else {"Error ${lane.job.status}"} }
+            else if i==4 {"API"}
+            else if executable(lane) == "" {"Sin CLI"} else {"Detectado"}
+        paint(h.marks[i],if i == h.active {0x2B303B} else {PANEL},6.0)
+        set(h.states[i],c"setTitle:",if state=="API" {api_title} else {ns(state)})
+        let tint = if lane.job.running || state.starts_with("CLI verificada") {0x72DEB6} else if state.starts_with("Error") {RED} else {FAINT}
+        set(h.states[i],c"setContentTintColor:",color(tint))
+        set(h.states[i],c"setToolTip:",ns(if i==4 {"Configurar API y entorno local"} else {executable(lane)}))
+    }
+    let on = h.lanes[h.active].job.running
+    set(h.edit,c"setTitle:",ns(if h.active == 4 {"Leer archivo"} else {"Permitir edición"}))
+    set(h.settings,c"setToolTip:",ns(if h.active == 4 {"Configurar API"} else {"Elegir ejecutable y guardar modelo"}))
+    set(h.stop,c"setEnabled:",if on {1} else {0})
+    set(h.settings,c"setEnabled:",if on {0} else {1})
+    set(h.send,c"setEnabled:",if on {0} else {1})
+}
+fn redraw_hub(h: Hub, root: str) needs { Mac } {
+    traffic(h)
+    let lane = h.lanes[h.active]
+    let name = lane.provider.name
+    set(h.heading,c"setStringValue:",ns("SALIDA   /   ${std.text.upper(name)}"))
+    let text = if lane.log != "" {lane.log.clone()}
+        else if h.active==4 {
+            if h.link.ready {"${h.link.title}   ·   API\n\n${h.link.base}\n\nLa consulta incluye la tarea y el nombre del archivo en foco. Activa Leer archivo para permitir búsquedas en este documento."}
+            else {"Configura tu clave API o elige un modelo local en Entorno   ⇧⌘I."}
+        }
+        else if executable(lane) == "" {"No se encontró la CLI de $name.\n\nUsa el control junto al modelo para elegir su ejecutable."}
+        else {
+            let intro = if root.is_empty() {"Abre una carpeta con ⇧⌘O."} else {"Proyecto · ${base_name(root)}"}
+            "$name  ·  CLI\n\n$intro\n${h.link.known.stack}\n${h.link.known.tools}\n\nEscribe una tarea o elige una sugerencia. La revisión es el modo inicial.\n\n⇧⌘I   Entorno, plugins y API"
+        }
+    set(h.output,c"setString:",ns(text))
+    let at = if lane.log == "" {0} else {get(get(h.output,c"string"),c"length")}
+    Mac.range(h.output,sel(c"scrollRangeToVisible:"),Span{start:at,size:0})
+    let project = if root == "" {"Abre una carpeta   ⇧⌘O"} else {base_name(root)}
+    let n = enabled_count(h)
+    banner(h,if h.active == 4 {"$project     ·     API   /   solo lectura"} else {"$project     ·     MCP activos $n"})
+
+}
+fn show_lane(h: Hub, root: str) needs { Mac } {
+    let lane = h.lanes[h.active]
+    set(h.model,c"setStringValue:",ns(lane.model))
+    set(h.model,c"setToolTip:",ns(lane.provider.hint))
+    set(h.prompt,c"setString:",ns(lane.prompt))
+    set(h.edit,c"setState:",0)
+    set(h.context,c"setState:",0)
+    redraw_hub(h,root)
+}
+fn stash(mut h: Hub) needs { Mac } {
+    let model = field_value(h.model).trim()
+    let prompt = string_of(get(h.prompt,c"string"))
+    h.lanes[h.active].model = model.clone()
+    h.lanes[h.active].prompt = prompt
+    if h.active < 4 { store_pref("model.${h.active}",model) }
+}
+fn enabled_count(h: Hub) -> u64 {
+    let n = 0u64
+    for server in h.servers {if server.enabled {n += 1}}
+    n
+}
+

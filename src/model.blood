@@ -1,0 +1,245 @@
+namespace bloodcode
+
+struct Doc {
+    name: str, path: str = "", text: str = "", base: str = "", eol: str = "\n", bom: bool = false,
+    start: u64 = 0, selection: u64 = 0, hist: History = History {}, scroll_y: f64 = 0.0,
+    scroll_x: f64 = 0.0, has_viewport: bool = false
+}
+struct State {
+    board: Board = Board{}, grouped: bool = false,
+    request: u64 = 0, seen_h: f64 = 0.0, seen_w: f64 = 0.0, blocked: bool = false,
+    hub: Hub = Hub {}, before: Baseline = Baseline {}, changes: ChangeSet = ChangeSet {}, author: str = "",
+    ui: Shell, root: str = "", paths: Vec<str> = [], expanded: Set<str> = Set.new<str>(),
+    docs: Vec<Doc> = [], active: u64 = 0, offsets: Vec<u64> = [0u64], serial: u64 = 0,
+    mode: u64 = 13, rows: Vec<Row> = [], query: str = "", side_on: bool = true,
+    zoom: f64 = 14.0, running: bool = true, pick_row: u64 = 0, page: u64 = 0,
+    last_pos: u64 = 0, needle: str = "",
+    pinned: u64 = 0, closed_paths: Vec<str> = []
+}
+fn dirty(doc: Doc) -> bool { doc.text != doc.base }
+fn base_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }
+fn welcome() -> str {
+    r#"namespace pulso
+
+// Bienvenido a BloodCode.
+// Este archivo es editable. Guárdalo con ⌘S para conservar tus cambios.
+
+@derive(Copy)
+pub struct Muestra {
+    instante: u64,
+    valor: u64,
+}
+
+pub fn pico(serie: Vec<Muestra>) -> u64 {
+    let maximo = 0u64
+    for punto in serie {
+        if punto.valor > maximo {
+            maximo = punto.valor
+        }
+    }
+    maximo
+}
+
+test "el pico de una señal" {
+    let datos = [
+        Muestra { instante: 0, valor: 72 },
+        Muestra { instante: 1, valor: 96 },
+        Muestra { instante: 2, valor: 81 },
+    ]
+    assert pico(datos) == 96
+}
+
+// ⇧⌘O   Abrir carpeta       ⌘P   Buscar archivo
+// ⌥⌘O   Ir a símbolo       ⇧⌘P   Ver comandos
+//  ⌘L   Escribir tarea     ⇧⌘M   Servidores MCP
+// ⇧⌘I   Entorno y API      ⌥⌘2   Ver proyectos en paralelo
+// ⌥⌘G   Grafo de código     ⌥⌘A   Flujo de agentes
+// ⌥⌘P   Fijar pestaña       ⌥⌘T   Agrupar proyectos
+"#
+}
+fn status(mut s: State, force: bool) needs { Mac } {
+    let u = s.ui
+    let cur = cursor(u.c)
+    if !force && cur.start == s.last_pos { return }
+    s.last_pos = cur.start
+    let d = s.docs[s.active]
+    let line = line_at(s.offsets, cur.start)
+    let col = cur.start - s.offsets[line-1] + 1
+    let fmt = if d.eol == "\r\n" { "CRLF" } else { "LF" }
+    let enc = if d.bom { "UTF-8 BOM" } else { "UTF-8" }
+    let lang = file_language(d.name)
+    let extra = if d.text.len() > 524288 { "Texto grande     " } else { "" }
+    set(u.status,c"setStringValue:",ns("${extra}Lín. $line, Col. $col     $enc     $fmt     $lang"))
+}
+fn remember(mut s: State) needs { Mac } {
+    if s.docs.is_empty() { return }
+    let cur = cursor(s.ui.c)
+    s.docs[s.active].start = cur.start
+    s.docs[s.active].selection = cur.size
+    let viewport = bounds(get(s.ui.c.scroll,c"contentView"))
+    s.docs[s.active].scroll_x = std.num.max(0.0,viewport.x)
+    s.docs[s.active].scroll_y = std.num.max(0.0,viewport.y)
+    s.docs[s.active].has_viewport = true
+}
+fn display_doc(mut s: State) needs { Mac } {
+    return_to_code(mut s)
+    let u = s.ui
+    let d = s.docs[s.active]
+    set(u.c.view,c"setString:",ns(d.text))
+    set(u.c.view,c"setFont:",font(s.zoom,0.0,true))
+    set(u.c.view,c"setTextColor:",color(TEXT))
+    s.offsets = starts(d.text)
+    numbers(u.c,s.offsets.len())
+    reink(u.c,d.text,d.name)
+    jump(u.c,d.start,d.selection)
+    if d.has_viewport {
+        let clip = get(u.c.scroll,c"contentView")
+        Mac.point(clip,sel(c"scrollToPoint:"),Pair{x:d.scroll_x,y:d.scroll_y})
+        set(u.c.scroll,c"reflectScrolledClipView:",clip)
+    }
+    sync_gutter(u.c)
+    tabs(s)
+    focus(u,u.c.view)
+    status(mut s,true)
+}
+fn active_tab(mut s: State, i: u64) needs { Mac } {
+    if i >= s.docs.len() { return }
+    if i == s.active {
+        return_to_code(mut s)
+        focus(s.ui,s.ui.c.view)
+        return
+    }
+    remember(mut s)
+    s.active = i
+    display_doc(mut s)
+}
+fn append_doc(mut s: State, move doc: Doc) needs { Mac } {
+    remember(mut s)
+    forget_closed(mut s.closed_paths,doc.path)
+    s.active = s.docs.len()
+    s.docs.push(move doc)
+    display_doc(mut s)
+}
+fn open_file(mut s: State, path: str) needs { Mac, std.sys.Fs } {
+    if path == "" { return }
+    for i in 0..s.docs.len() {
+        if s.docs[i].path == path { active_tab(mut s,i); return }
+    }
+    let page = read_page(path)
+    if page.error != "" { let _ = alert("No se pudo abrir ${base_name(path)}",page.error); return }
+    append_doc(mut s,Doc {name:base_name(path),path:path.clone(),base:page.text.clone(),text:page.text,bom:page.bom,eol:page.eol})
+}
+fn project(mut s: State, root: str) needs { Mac, std.sys.Fs } {
+    if root == "" { return }
+    if root != s.root {
+        s.changes = ChangeSet{}
+        s.author = ""
+        set(s.hub.edit,c"setState:",0)
+        set(s.hub.context,c"setState:",0)
+    }
+    s.paths = files(root)
+    s.expanded = Set.new<str>()
+    if s.paths.len() < 500 { let _ = s.expanded.insert("src") }
+    s.root = root.clone()
+    detect(mut s.hub,root,!s.hub.link.ready)
+    tabs(s)
+}
+fn new_doc(mut s: State) needs { Mac } {
+    s.serial += 1
+    append_doc(mut s,Doc {name:"Sin título ${s.serial}"})
+}
+fn save(mut s: State, copy: bool) -> bool needs { Mac, std.sys.Fs } {
+    let i = s.active
+    save_tab(mut s,i,copy)
+}
+fn save_tab(mut s: State, i: u64, copy: bool) -> bool needs { Mac, std.sys.Fs } {
+    let d = s.docs[i]
+    let name = if d.name.starts_with("Sin título") { "main.blood" } else { d.name.clone() }
+    let path = if copy || d.path == "" { pick(false,true,name,s.root) } else { d.path.clone() }
+    if path == "" { return false }
+    for j in 0..s.docs.len() {
+        if j != i && s.docs[j].path == path {
+            let _ = alert("Archivo abierto","Ya tienes ese archivo en otra pestaña.")
+            return false
+        }
+    }
+    if path == d.path {
+        let disk = read_page(path)
+        if disk.error != "" || disk.text != d.base || disk.bom != d.bom || disk.eol != d.eol {
+            if alert("El archivo cambió en el disco","Se modificó fuera de BloodCode o dejó de estar disponible. Si lo sobrescribes, puedes perder esos cambios.","Cancelar","Sobrescribir") != 1001 {return false}
+        }
+    }
+    let err = save_page(path,d.text,d.eol,d.bom)
+    if err != "" { let _ = alert("No se pudo guardar",err); return false }
+    let renamed = d.path != path
+    let value = d.text.clone()
+    s.docs[i].base = value
+    s.docs[i].path = path.clone()
+    s.docs[i].name = base_name(path)
+    forget_closed(mut s.closed_paths,path)
+    if renamed {
+        if i == s.active {reink(s.ui.c,s.docs[i].text,s.docs[i].name)}
+        if s.root != "" { s.paths = files(s.root) }
+    }
+    tabs(s)
+    status(mut s,true)
+    true
+}
+fn confirm_close(mut s: State) -> bool needs { Mac, std.sys.Fs } {
+    let i = s.active
+    confirm_tab(mut s,i)
+}
+fn confirm_tab(mut s: State, i: u64) -> bool needs { Mac, std.sys.Fs } {
+    let doc = s.docs[i]
+    if !dirty(doc) { return true }
+    let context = if doc.path.is_empty() {""} else {"${doc.path}\n\n"}
+    let result = alert("¿Guardar los cambios de «${doc.name}»?","${context}Los cambios que no guardes se perderán.","Guardar","Cancelar","Descartar")
+    if result == 1000 { return save_tab(mut s,i,false) }
+    result == 1002
+}
+fn close_tab(mut s: State, i: u64) needs { Mac, std.sys.Fs } {
+    if i >= s.docs.len() || !confirm_tab(mut s,i) { return }
+    let current = i == s.active
+    drop_tab(mut s,i)
+    if s.docs.is_empty() { new_doc(mut s) }
+    else if current { display_doc(mut s) }
+    else { tabs(s) }
+}
+fn changed(mut s: State) needs { Mac } {
+    let u = s.ui
+    let i = s.active
+    let from = get(u.c.view,c"string")
+    let value = string_of(from)
+    if one(from,c"lengthOfBytesUsingEncoding:",4) != value.len() {
+        set(u.c.view,c"setString:",ns(s.docs[i].text))
+        reink(u.c,s.docs[i].text,s.docs[i].name)
+        let _ = alert("Texto incompatible","El editor no admite caracteres nulos.")
+        return
+    }
+    if value == s.docs[i].text { return }
+    let was = dirty(s.docs[i])
+    let old = std.mem.replace(mut s.docs[i].text,move value)
+    let now = s.docs[i].text.clone()
+    record(mut s.docs[i].hist,old,now)
+    let n = s.offsets.len()
+    s.offsets = starts(now)
+    if n != s.offsets.len() {numbers(u.c,s.offsets.len())}
+    reink(u.c,now,s.docs[i].name)
+    if was != dirty(s.docs[i]) { tabs(s) }
+    status(mut s,true)
+}
+fn undo(mut s: State, redo: bool) needs { Mac } {
+    let i = s.active
+    let before = s.docs[i].text.clone()
+    let text = if redo {redo_edit(mut s.docs[i].hist,before)} else {undo_edit(mut s.docs[i].hist,before)}
+    if text == before {return}
+    let at = history_position(s.docs[i].hist)
+    s.docs[i].text = text
+    s.docs[i].start = at
+    s.docs[i].selection = 0
+    s.docs[i].scroll_y = 0.0
+    s.docs[i].scroll_x = 0.0
+    s.docs[i].has_viewport = false
+    display_doc(mut s)
+}
+

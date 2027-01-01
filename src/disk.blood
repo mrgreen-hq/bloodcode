@@ -1,0 +1,264 @@
+namespace bloodcode
+
+/// Editor buffers are valid UTF-8 without a BOM and always have LF separators.
+/// Keep the disk format separately so an untouched file can round-trip byte-for-byte.
+pub struct Page {
+    text: str,
+    eol: str,
+    bom: bool,
+    error: str,
+}
+
+priv const DISK_LIMIT: u64 = 8 * 1024 * 1024
+priv const DISK_BOM: str = "\u{FEFF}"
+
+priv fn disk_failure(message: str) -> Page {
+    Page { text: "", eol: "\n", bom: false, error: message.clone() }
+}
+
+priv fn disk_decode(move bytes: std.bytes.Bytes) -> Page {
+    let bom = std.bytes.starts_with(bytes.view_of(), DISK_BOM)
+    if bom { bytes.consume(3) }
+    let text = try { std.bytes.Bytes.into_str(move bytes)? } catch {
+        std.Malformed { .. } => return disk_failure("El archivo no es UTF-8 válido."),
+    }
+    if text.contains("\0") { return disk_failure("El archivo contiene datos binarios.") }
+    if !text.contains("\r") {
+        return Page { text, eol: "\n", bom, error: "" }
+    }
+    // A stray CR or mixed LF and CRLF would be lost on normalization.
+    let body = text.replace("\r\n", "\n")
+    if body.contains("\r") || text.len() - body.len() != std.bytes.count_byte(body, 10u8) {
+        return disk_failure("El archivo tiene saltos de línea mixtos o CR sin LF.")
+    }
+    Page { text: body, eol: "\r\n", bom, error: "" }
+}
+
+pub fn read_page(path: str) -> Page needs { std.sys.Fs } {
+    let info = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return disk_failure("No se encontró el archivo."),
+        std.sys.IoError { .. } => return disk_failure("No se pudo acceder al archivo."),
+    }
+    if info.kind is .Symlink { return disk_failure("Abre el archivo original del enlace simbólico.") }
+    if !(info.kind is .File) { return disk_failure("Selecciona un archivo normal.") }
+    if info.len > DISK_LIMIT { return disk_failure("El archivo supera el límite de 8 MiB.") }
+    let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, DISK_LIMIT)? } catch {
+        std.sys.IoError { .. } => return disk_failure("No se pudo leer el archivo. Comprueba los permisos."),
+    }
+    disk_decode(move bytes)
+}
+
+pub fn save_page(path: str, text: str, eol: str, bom: bool) -> str needs { std.sys.Fs } {
+    if path.is_empty() || path.contains("\0") { return "La ruta no es válida." }
+    if text.contains("\0") { return "El texto contiene bytes nulos." }
+    if text.contains("\r") || (eol != "\n" && eol != "\r\n") {
+        return "El formato de saltos de línea no es válido."
+    }
+    let extra = if eol == "\r\n" { std.bytes.count_byte(text, 10u8) } else { 0u64 }
+    let prefix = if bom { DISK_BOM } else { "" }
+    if text.len() + extra + prefix.len() > DISK_LIMIT { return "El archivo supera el límite de 8 MiB." }
+    let target: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.lstat(path)?)
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .None,
+        std.sys.IoError { .. } => return "No se pudo verificar el archivo de destino.",
+    }
+    if target is .Some(info) {
+        if info.kind is .Symlink { return "No se sobrescriben enlaces simbólicos." }
+        if !(info.kind is .File) { return "La ruta no corresponde a un archivo normal." }
+        if info.nlink > 1 { return "Este archivo tiene varios enlaces físicos. Guarda una copia." }
+        if info.mode != 0u16 && (info.mode & 0o222u16) == 0u16 { return "El archivo es de solo lectura." }
+    }
+    // Host Fs.write atomically renames a sibling temp file, fsyncs and preserves rwx bits.
+    let bytes = std.bytes.Bytes.with_capacity(text.len() + extra + prefix.len())
+    bytes.push_str(prefix)
+    if eol == "\r\n" && extra > 0 {
+        bytes.push_str(text.replace("\n", "\r\n"))
+    } else {
+        bytes.push_str(text)
+    }
+    try {
+        std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move bytes))?
+        ""
+    } catch {
+        std.sys.IoError { .. } => "No se pudo guardar. Comprueba los permisos y el espacio disponible.",
+    }
+}
+
+priv fn disk_relative(root: str, rel: str) -> bool needs { std.sys.Fs } {
+    if rel.is_empty() || rel.contains("\t") || rel.contains("\r") || rel.contains("\n") || rel.contains("\0") {
+        return false
+    }
+    let cursor = root.clone()
+    let parts = rel.split("/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part == "" || part == "." || part == ".." { return false }
+        if i + 1 < parts.len() {
+            cursor = std.path.join(cursor, part)
+            let info = try { std.sys.Fs.lstat(cursor)? } catch { std.sys.IoError { .. } => return false }
+            if !(info.kind is .Dir) { return false }
+        }
+    }
+    true
+}
+
+// In a UTF-8 case-mapped string each scalar corresponds to exactly one original
+// scalar, but not necessarily the same number of bytes. Preserve the original preview.
+priv fn disk_scan(mut hits: Vec<str>, rel: str, ascii: bool, raw: str, folded: str, needle: str) {
+    let start: u64 = 0
+    let p: u64 = 0
+    let line: u64 = 1
+    let src: [u8] = raw
+    while p < folded.len() && hits.len() < 120 {
+        let found = std.text.find_fold_from(folded, needle, p) ?? folded.len()
+        if found >= folded.len() { break }
+        let at = if ascii { found } else { start }
+        if !ascii {
+            while p < found {
+                p += std.text.decode_char(folded, p).len
+                at += std.text.decode_char(raw, at).len
+            }
+        }
+        line += std.bytes.count_byte(src[start..at], 10u8)
+        let begin = if at - start > 30 { raw.floor_char_boundary(at - 30) } else { start }
+        if std.bytes.rfind_byte(src[begin..at], 10u8) is .Some(pos) {
+            begin += pos + 1
+        }
+        let stop = std.bytes.find_byte(src, at, raw.len(), 10u8)
+        let end = raw.floor_char_boundary(std.num.min(stop, at + 118))
+        let snippet = raw[begin..end].trim().replace("\t", " ")
+        hits.push("$rel\t$line\t$snippet")
+        start = stop + 1
+        line += 1
+        p = if ascii { start } else { std.bytes.find_byte(folded, found, folded.len(), 10u8) + 1 }
+    }
+}
+
+/// Literal search. Emit at most one result per matching line, in project order.
+pub fn project_matches(root: str, paths: Vec<str>, query: str) -> Vec<str> needs { std.sys.Fs } {
+    let hits = Vec.new<str>()
+    if root.is_empty() || query.is_empty() || query.contains("\n") || query.contains("\r") {
+        return hits
+    }
+    let remaining: u64 = 12 * 1024 * 1024
+    let ascii = std.text.is_ascii(query)
+    let needle = std.text.lower(query)
+    for i in 0..std.num.min(paths.len(), 1000u64) {
+        if remaining == 0 || hits.len() >= 120 { break }
+        let rel = paths[i]
+        if !disk_relative(root, rel) { continue }
+        let path = std.path.join(root, rel)
+        let info = try { std.sys.Fs.lstat(path)? } catch { std.sys.IoError { .. } => continue }
+        if !(info.kind is .File) || info.len == 0 || info.len > remaining || info.len > DISK_LIMIT { continue }
+        remaining -= info.len
+        let bytes = try { std.sys.Fs.read_regular_bounded_nofollow(path, info.len)? } catch { std.sys.IoError { .. } => continue }
+        let page = disk_decode(move bytes)
+        if !page.error.is_empty() { continue }
+        if ascii {
+            disk_scan(mut hits, rel, true, page.text, page.text, needle)
+        } else {
+            disk_scan(mut hits, rel, false, page.text, std.text.lower(page.text), needle)
+        }
+    }
+    hits
+}
+
+test "disk round trips empty, LF, CRLF and UTF-8 BOM without changing trailing newlines" {
+    provide { std.sys.MemFs } {
+        for original in ["", "🌿 Ç", "\n\n", "x\r\ny\r\n", "\u{FEFF}café\r\n文", "\u{FEFF}"] {
+            std.sys.write_text("doc", original)?
+            let file = read_page("doc")
+            assert file.error.is_empty()
+            assert !file.text.contains("\r")
+            assert file.bom == original.starts_with(DISK_BOM)
+            assert (file.eol == "\r\n") == original.contains("\r\n")
+            assert save_page("out", file.text, file.eol, file.bom) == ""
+            assert std.sys.Fs.read_text("out")? == original
+        }
+    }
+}
+
+test "disk rejects bad encoding, NUL, mixed EOL, directories and symlinks" {
+    provide { std.sys.MemFs } {
+        assert !read_page("missing").error.is_empty()
+        std.sys.Fs.write("bin", [255u8, 254u8, 253u8])?
+        assert !read_page("bin").error.is_empty()
+        for original in ["a\0b", "a\r\nb\nc", "a\rb", "\r\r\n"] {
+            std.sys.write_text("doc", original)?
+            assert !read_page("doc").error.is_empty()
+        }
+        std.sys.Fs.make_dir_all("src")?
+        assert !read_page("src").error.is_empty()
+        assert !save_page("src", "x", "\n", false).is_empty()
+        std.sys.write_text("target", "intacto")?
+        std.sys.Fs.symlink("target", "alias")?
+        assert !read_page("alias").error.is_empty()
+        assert !save_page("alias", "nada", "\n", false).is_empty()
+        assert !save_page("target", "a\0b", "\n", false).is_empty()
+        assert !save_page("target", "a\rb", "\n", false).is_empty()
+        assert std.sys.Fs.read_text("target")? == "intacto"
+        assert std.sys.Fs.read_link("alias")? == "target"
+    }
+}
+
+test "disk search is literal, case-insensitive, one result per line and confined to the project" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p/src")?
+        std.sys.write_text("p/src/demo", "uno\r\n\tDos.dos\tfinal\r\ntres\r\n🚅 ÁrBoL\r\nDOS.\r\n")?
+        std.sys.write_text("fuera", "Dos.")?
+        std.sys.Fs.symlink("../fuera", "p/enlace")?
+        std.sys.Fs.symlink("..", "p/padre")?
+        let files: Vec<str> = ["src/demo", "missing", "enlace", "padre/fuera", "../fuera", "/fuera"]
+        let found = project_matches("p", files, "dOS.")
+        assert found.len() == 2
+        assert found[0] == "src/demo\t2\tDos.dos final"
+        assert found[1] == "src/demo\t5\tDOS."
+        let second = project_matches("p", files, "árbol")
+        assert second.len() == 1
+        assert second[0] == "src/demo\t4\t🚅 ÁrBoL"
+        assert project_matches("p", files, "").is_empty()
+    }
+}
+
+test "disk search bounds the preview and the number of matching lines" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("p")?
+        let tail = std.text.repeat("🤔", 95)
+        std.sys.write_text("p/file", std.text.repeat("$tail MATCH $tail\n", 126))?
+        let hits = project_matches("p", ["file"], "match")
+        assert hits.len() == 120
+        assert hits[119].starts_with("file\t120\t")
+        for hit in hits { assert hit.len() < 170 && hit.contains("MATCH") }
+    }
+}
+
+@target(os: "macos")
+test "disk host atomic save preserves file modes, rejects read-only files and blocks oversized files" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move dir)?
+        let file = dir.join("job.sh")?
+        assert save_page(file, "uno\n", "\r\n", true).is_empty()
+        let original = std.sys.Fs.lstat(file)?
+        {
+            let fd = std.sys.Fs.open(file, .Read)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o751u32)?
+        }
+        assert save_page(file, "dos\n", "\n", false).is_empty()
+        let after = std.sys.Fs.lstat(file)?
+        assert after.inode != original.inode
+        assert after.mode & 0o777u16 == 0o751u16
+        assert read_page(file).text == "dos\n"
+        {
+            let fd = std.sys.Fs.open(file, .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            std.sys.set_file_mode(fd, 0o444u32)?
+            std.sys.Fs.truncate(fd, DISK_LIMIT + 1)?
+        }
+        assert !read_page(file).error.is_empty()
+        assert !save_page(file, "tres", "\n", false).is_empty()
+        assert std.sys.Fs.lstat(file)?.len == DISK_LIMIT + 1
+    }
+}

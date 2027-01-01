@@ -1,0 +1,229 @@
+namespace bloodcode
+
+// A display diff only. Never pass a preview (possibly abbreviated) to patch.
+// Keep spans into the original UTF-8 buffers. No file or shell I/O.
+priv const REVIEW_LIMIT: u64 = 65536
+
+priv fn review_previous(text: str, end: u64) -> u64 {
+    let raw: [u8] = text
+    match std.bytes.rfind_byte(raw[0..end], 10u8) {
+        .Some(at) => at + 1,
+        .None => 0u64,
+    }
+}
+
+priv fn review_next(text: str, at: u64, end: u64) -> u64 {
+    let found = std.bytes.find_byte(text, at, end, 10u8)
+    if found < end { found + 1 } else { end }
+}
+
+priv fn review_count(text: str, first: u64, end: u64) -> u64 {
+    if first == end { return 0 }
+    let raw: [u8] = text
+    let n = std.bytes.count_byte(raw[first..end], 10u8)
+    if raw[end - 1] == 10 { n } else { n + 1 }
+}
+
+// Find the largest shared suffix starting at a line boundary on both sides.
+priv fn review_suffix(a: str, b: str, from: u64) -> u64 {
+    let n = 0u64
+    let cap = std.num.min(a.len(), b.len()) - from
+    while n < cap && a.byte(a.len() - n - 1) == b.byte(b.len() - n - 1) { n += 1 }
+    if n == 0 { return 0 }
+    let x = a.len() - n
+    let y = b.len() - n
+    if (x == 0 || a.byte(x - 1) == 10) && (y == 0 || b.byte(y - 1) == 10) { return n }
+    a.len() - review_next(a, x, a.len())
+}
+
+priv fn review_marker(mut result: std.text.Builder, left: u64, removed: u64, right: u64, added: u64) {
+    let a = if removed == 0 { left - 1 } else { left }
+    let b = if added == 0 { right - 1 } else { right }
+    result.push_str("@@ -$a,$removed +$b,$added @@\n")
+}
+
+priv fn review_row(mut result: std.text.Builder, mark: str, source: str, start: u64, end: u64) {
+    let newline = end > start && source.byte(end - 1) == 10
+    let stop = if newline { end - 1 } else { end }
+    let cut = if stop - start > 2048 { source.floor_char_boundary(start + 2048) } else { stop }
+    result.push_str(mark)
+    result.push_str_range(source, start, cut - start)
+    if cut < stop { result.push_str(" … [línea abreviada]") }
+    result.push_str("\n")
+    if !newline { result.push_str("\\ Sin salto de línea final\n") }
+}
+
+priv fn review_block(mut result: std.text.Builder, mark: str, text: str, from: u64, to: u64, budget: u64) {
+    let pos = from
+    let ceiling = result.len() + budget
+    while pos < to {
+        if result.len() >= ceiling {
+            result.push_str("… [bloque truncado]\n")
+            break
+        }
+        let end = review_next(text, pos, to)
+        review_row(mut result, mark, text, pos, end)
+        pos = end
+    }
+}
+
+priv fn review_edges(text: str, first: u64, last: u64) -> Vec<u64> {
+    let edges: Vec<u64> = [first]
+    let i = first
+    while i < last {
+        i = review_next(text, i, last)
+        edges.push(i)
+    }
+    edges
+}
+
+@derive(Copy)
+priv struct ReviewStep { sign: u8, a: u64, b: u64 }
+
+// Bounded LCS. The caller checks both the matrix size and the total worst-case
+// bytes compared before entering this path. Prefer deletions on ties.
+priv fn review_steps(a: str, b: str, x: Vec<u64>, y: Vec<u64>) -> Vec<ReviewStep> {
+    let m = x.len() - 1
+    let n = y.len() - 1
+    let stride = y.len()
+    let scores = Vec.filled<u16>(x.len() * stride, 0u16)
+    for ai in 0..m {
+        let i = m - 1 - ai
+        for bi in 0..n {
+            let j = n - 1 - bi
+            let pos = i * stride + j
+            if a[x[i]..x[i + 1]] == b[y[j]..y[j + 1]] {
+                scores[pos] = scores[pos + stride + 1] + 1
+            } else {
+                scores[pos] = std.num.max(scores[pos + stride], scores[pos + 1])
+            }
+        }
+    }
+    let path = Vec.with_capacity<ReviewStep>(m + n)
+    let i = 0u64
+    let j = 0u64
+    while i < m || j < n {
+        let pos = i * stride + j
+        if i < m && j < n && a[x[i]..x[i + 1]] == b[y[j]..y[j + 1]] {
+            path.push(ReviewStep { sign: ' ', a: i, b: j })
+            i += 1
+            j += 1
+        } else if j == n || (i < m && scores[pos + stride] >= scores[pos + 1]) {
+            path.push(ReviewStep { sign: '-', a: i, b: j })
+            i += 1
+        } else {
+            path.push(ReviewStep { sign: '+', a: i, b: j })
+            j += 1
+        }
+    }
+    path
+}
+
+priv fn review_hunks(mut result: std.text.Builder, a: str, b: str, x: Vec<u64>, y: Vec<u64>, base: u64) {
+    let steps = review_steps(a, b, x, y)
+    let i = 0u64
+    while i < steps.len() {
+        if steps[i].sign == ' ' { i += 1; continue }
+        let first = if i >= 3 { i - 3 } else { 0u64 }
+        let last = i
+        i += 1
+        while i < steps.len() && i <= last + 7 {
+            if steps[i].sign != ' ' { last = i }
+            i += 1
+        }
+        let stop = std.num.min(last + 4, steps.len())
+        let removed = 0u64
+        let added = 0u64
+        for j in first..stop {
+            if steps[j].sign != '+' { removed += 1 }
+            if steps[j].sign != '-' { added += 1 }
+        }
+        review_marker(mut result, base + steps[first].a, removed, base + steps[first].b, added)
+        for j in first..stop {
+            if result.len() > REVIEW_LIMIT - 2500 {
+                result.push_str("… [vista truncada]\n")
+                return
+            }
+            let step = steps[j]
+            if step.sign == '+' {
+                review_row(mut result, "+", b, y[step.b], y[step.b + 1])
+            } else {
+                let mark = if step.sign == '-' { "-" } else { " " }
+                review_row(mut result, mark, a, x[step.a], x[step.a + 1])
+            }
+        }
+    }
+}
+
+/// Unified preview, three lines of context. Strip unchanged edges before
+/// allocating. Large change regions fall back to a single bounded block.
+pub fn diff_text(name: str, before: str, after: str) -> str {
+    let title = name[0..name.floor_char_boundary(256)].clone().replace("\n", " ").replace("\r", " ")
+    let prefix = std.bytes.common_prefix_len(before, after)
+    if prefix == before.len() && prefix == after.len() { return "$title\n\nSin cambios." }
+    let start = review_previous(before, prefix)
+    let suffix = review_suffix(before, after, start)
+    let a = before.len() - suffix
+    let b = after.len() - suffix
+    let first = start
+    let tail = a
+    for _ in 0..3u64 {
+        if first > 0 { first = review_previous(before, first - 1) }
+        if tail < before.len() { tail = review_next(before, tail, before.len()) }
+    }
+    let after_tail = b + (tail - a)
+    let base = review_count(before, 0, first) + 1
+    let rows = review_count(before, first, tail)
+    let cols = review_count(after, first, after_tail)
+    let out = std.text.Builder.new()
+    out.push_str("--- a/$title\n+++ b/$title\n")
+    if rows <= 2048 && cols <= 2048 && (rows + 1) * (cols + 1) <= 200000 &&
+        (tail - first) * cols + (after_tail - first) * rows <= 32000000 {
+        let x = review_edges(before, first, tail)
+        let y = review_edges(after, first, after_tail)
+        review_hunks(mut out, before, after, x, y, base)
+    } else {
+        out.push_str("Vista por bloques para cambios extensos\n")
+        review_marker(mut out, base, rows, base, cols)
+        // Reserve space for both sides, even for very large removals.
+        review_block(mut out, " ", before, first, start, 4000)
+        review_block(mut out, "-", before, start, a, 23000)
+        review_block(mut out, "+", after, start, b, 23000)
+        review_block(mut out, " ", before, a, tail, 4000)
+    }
+    std.text.Builder.finish(move out)
+}
+
+test "review Unicode, context and end of file" {
+    let d = diff_text("α.blood", "uno\ncafé\nfin\n", "uno\ncafé 🩸\nfin\n")
+    assert d == "--- a/α.blood\n+++ b/α.blood\n@@ -1,3 +1,3 @@\n uno\n-café\n+café 🩸\n fin\n"
+    assert diff_text("a", "abc", "abc").contains("Sin cambios.")
+    assert diff_text("b", "😃", "😃\n").contains("-😃\n\\ Sin salto de línea final\n+😃\n")
+    assert diff_text("n", "", "test\n").contains("@@ -0,0 +1,1 @@\n+test\n")
+    assert diff_text("o", "test\n", "").contains("@@ -1,1 +0,0 @@\n-test\n")
+}
+
+test "review splits distant hunks and counts insertions" {
+    let old = "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n"
+    let new = "0\n1\n2\n3\n🧬\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\nx\n15\n"
+    let d = diff_text("notes", old, new)
+    assert d.contains("@@ -2,6 +2,7 @@\n")
+    assert d.contains(" 3\n+🧬\n 4\n")
+    assert d.contains("@@ -12,5 +13,5 @@\n")
+    assert d.contains("-14\n+x\n")
+    assert !d.contains(" 8\n")
+}
+
+test "review bounds large revisions on both sides" {
+    let a = "🧬 original\n"
+    let b = "🩸 revisado\n"
+    for _ in 0..14u64 {
+        a = "$a$a"
+        b = "$b$b"
+    }
+    let d = diff_text("notes", a, b)
+    assert d.len() <= 65536
+    assert d.contains("-🧬 original") && d.contains("+🩸 revisado")
+    assert d.contains("truncado")
+    assert d.contains("@@ -1,16384 +1,16384 @@")
+}

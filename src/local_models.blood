@@ -1,0 +1,56 @@
+namespace bloodcode
+
+priv fn local_listing(base:str) -> str {
+    if !http_problem(0,base,"probe","").is_empty() {return ""}
+    let join = if base.ends_with("/") {""} else {"/"}
+    let target = "$base${join}models"
+    "silent\nfail\nno-location\nmax-redirs = 0\ngloboff\nmax-filesize = 125000\nconnect-timeout = 2\nmax-time = 5\nnoproxy = \"*\"\nproxy = \"\"\nurl = \"$target\"\n"
+}
+priv fn model_ids(body:str) -> Vec<str> fails {std.json.Bad} {
+    let data = std.json.Cursor.new(body).field("data")?
+    let models = Vec.new<str>()
+    while data.next_elem()? is .Some(row) {
+        let id = row.str_or("id","")?
+        if !http_problem(0,"http://127.0.0.1/v1",id,"").is_empty() || id.len()>160 {continue}
+        if !models.contains(id) {models.push(id.clone())}
+        if models.len()==128 {break}
+    }
+    models
+}
+fn list_local(mut a:Connection) needs { Mac,std.sys.Fs } {
+    if a.probe.running {return}
+    let url = field_value(a.url_field).trim()
+    let config = local_listing(url)
+    if config.is_empty() {
+        link_status(a,"Elige LM Studio, Ollama o una URL local.",true)
+        return
+    }
+    a.probe_url = url
+    a.probe = launch_http(config)
+    if a.probe.running {link_status(a,"Consultando modelos sin enviar la clave…")}
+    else {link_status(a,"No se pudo iniciar la consulta local.",true)}
+}
+fn local_done(mut a:Connection) needs { Mac,std.sys.Fs } {
+    if !a.probe.running {return}
+    poll_job(mut a.probe)
+    if a.probe.running {return}
+    if !a.visible || field_value(a.url_field).trim()!=a.probe_url {a.probe=Job{};return}
+    let ids = if a.probe.status==0 && !a.probe.truncated {
+        model_ids(a.probe.output) ?? Vec.new<str>()
+    } else {Vec.new<str>()}
+    a.probe = Job{}
+    if ids.is_empty() {link_status(a,"Sin modelos. Revisa el servidor y el puerto.",true);return}
+    do_it(a.model_field,c"removeAllItems")
+    for id in ids {set(a.model_field,c"addItemWithObjectValue:",ns(id))}
+    set(a.model_field,c"setStringValue:",ns(ids[0]))
+    link_status(a,"Modelos disponibles · ${ids.len()}    Elige en la lista")
+}
+
+test "model inventory only probes loopback and filters invalid IDs" {
+    assert local_listing("https://api.openai.com/v1")==""
+    assert local_listing("http://127.0.0.1.example.com:1234/v1")==""
+    assert local_listing("http://localhost:1234/v1/").contains("1234/v1/models")
+    assert local_listing("http://127.0.0.1:11434/v1").contains("11434/v1/models")
+    let ids = model_ids(r#"{"data":[{"id":"local/a"},{"id":"local/a"},{"id":"wrong\nname"},{"id":"local/b"}]}"#)?
+    assert ids.len()==2 && ids[1]=="local/b"
+}

@@ -1,0 +1,207 @@
+namespace bloodcode
+
+// One AppKit application and event queue. Each window owns its own editor,
+// jobs, drafts and API credential. Only the menu target is shared.
+fn front(s: State) needs { Mac } {
+    if get(s.ui.win,c"isMiniaturized") == 1 {set(s.ui.win,c"deminiaturize:",0)}
+    set(s.ui.win,c"makeKeyAndOrderFront:",0)
+}
+priv fn frame_for(win: u64) -> Rect needs { Mac } {
+    let screen = get(win,c"screen")
+    let dest = if screen == 0 {get(cls(c"NSScreen"),c"mainScreen")} else {screen}
+    Mac.rect(dest,sel(c"visibleFrame"))
+}
+fn wide(mut s: State, prefer_tree: bool) needs { Mac } {
+    let w = bounds(get(s.ui.win,c"contentView")).w
+    if w < 884.0 && s.side_on && s.hub.visible {
+        if prefer_tree {
+            s.hub.visible = false
+            set(s.hub.pane,c"setHidden:",1)
+        } else {
+            s.side_on = false
+        }
+    }
+    side(s.ui,s.side_on,s.hub.visible)
+    if !s.docs.is_empty() {tabs(s)}
+}
+fn fit_window(mut s: State) needs { Mac } {
+    let u = s.ui
+    let w = bounds(get(u.win,c"contentView")).w
+    if s.seen_w != w {
+        s.seen_w = w
+        wide(mut s,false)
+    }
+    let h = bounds(u.list).h
+    if h != s.seen_h {s.seen_h = h; draw_rows(s)}
+    if s.board.kind!=0 {
+        let b=bounds(s.board.pane)
+        if b.w!=s.board.w || b.h!=s.board.h || s.board.changed {paint_board(mut s)}
+    }
+}
+priv fn shift_frame(mut s: State, f: Rect) needs { Mac } {
+    if (get(s.ui.win,c"styleMask") & 16384) != 0 {return}
+    Mac.resize(s.ui.win,sel(c"setFrame:display:"),f,true)
+    let diagram_open = s.board.kind != 0
+    s.side_on = if diagram_open {f.w >= 1300.0} else {f.w >= 884.0}
+    if diagram_open && f.w < 1044.0 {
+        s.hub.visible = false
+        set(s.hub.pane,c"setHidden:",1)
+    } else if !s.side_on {
+        s.hub.visible = true
+        set(s.hub.pane,c"setHidden:",0)
+    }
+    if s.seen_w == bounds(get(s.ui.win,c"contentView")).w {wide(mut s,false)}
+    fit_window(mut s)
+    front(s)
+}
+fn arrange(mut desk: Vec<State>, index: u64, single: bool) needs { Mac } {
+    if !single {
+        for window in mut desk {
+            if window.grouped {window.grouped=false;front(window)}
+        }
+    }
+    let frame = frame_for(desk[index].ui.win)
+    if single || desk.len() == 1 {
+        shift_frame(mut desk[index],frame)
+        return
+    }
+    let max_cols = std.num.max(1u64,(frame.w/620.0).to_u64())
+    let max_rows = std.num.max(1u64,(frame.h/695.0).to_u64())
+    let cols = std.num.min(desk.len(),max_cols)
+    let rows = std.num.min(max_rows,(desk.len()+cols-1)/cols)
+    let visible = cols*rows
+    let w = frame.w/cols.to_f64()
+    let h = frame.h/rows.to_f64()
+    let start = if desk.len() <= visible {0u64} else {index}
+    for k in 0..std.num.min(visible,desk.len()) {
+        let i = (k+start)%desk.len()
+        let x = frame.x+(k%cols).to_f64()*w+2.0
+        let y = frame.y+frame.h-((k/cols)+1).to_f64()*h+2.0
+        shift_frame(mut desk[i],rect(x,y,w-4.0,h-4.0))
+    }
+    front(desk[index])
+    if visible < desk.len() {banner(desk[index].hub,"${visible} en pantalla · cambia desde la barra superior")}
+}
+fn active_jobs(h: Hub) -> u64 {
+    let n = 0u64
+    for lane in h.lanes {if lane.job.running {n += 1}}
+    n
+}
+priv fn project_slots(w: f64, available: u64, selected: u64) -> (u64,u64) {
+    let slots = std.num.max(2u64,((w-285.0)/164.0).to_u64())
+    let count = std.num.min(available,slots)
+    if count == 0 {return (0,0)}
+    let before = (count-1)/2
+    let initial = if selected <= before {0u64} else {std.num.min(available-count,selected-before)}
+    (initial,initial+count)
+}
+fn flow_progress(f:Flow)->str {
+    if f.steps.is_empty() {return ""}
+    let complete=0u64
+    let failed=false
+    for step in f.steps {
+        if step.state==3 {complete+=1}
+        if step.state==4 {failed=true}
+    }
+    if failed {"  ·  $complete/3 !"} else {"  ·  $complete/3"}
+}
+fn project_strip(desk: Vec<State>, index: u64) needs { Mac } {
+    let s = desk[index]
+    let u = s.ui
+    let bar = u.scope
+    clear(bar)
+    let w = bounds(bar).w
+    let _ = panel(bar,rect(0.0,0.0,w,1.0),BORDER,2)
+    let _ = button(bar,u.inbox,3,rect(9.0,6.0,32.0,32.0),"plus.square","Añadir proyecto   ⇧⌘O",RED)
+    let (initial,limit) = project_slots(w,desk.len(),index)
+    let width = std.num.min(199.0,(w-285.0)/(limit-initial).to_f64())
+    for i in initial..limit {
+        let root = desk[i].root
+        let n = active_jobs(desk[i].hub)
+        let name = if root.is_empty() {if desk.len()==1 {"Sin proyecto"} else {"Sin proyecto ${i+1}"}} else {base_name(root)}
+        let lane = desk[i].hub.lanes[desk[i].hub.active]
+        let state = if n>0 {"$n en curso"} else if lane.stopped {"detenido"}
+            else if lane.job.error!="" || (lane.last!="" && lane.job.status!=0) {"error"}
+            else if lane.last!="" {"listo"} else {""}
+        let flow=flow_progress(desk[i].board.flow)
+        let detail = if state=="" {"${lane.provider.name}$flow"} else {"${lane.provider.name} · $state$flow"}
+        let chosen = i == index
+        let ink = if n > 0 {0x89DFB8u64} else if chosen {TEXT} else {0xA6B0C3u64}
+        let x = 48.0 + (i-initial).to_f64()*width
+        let page = panel(bar,rect(x,6.0,width-6.0,32.0),if chosen {0x292D37} else {0x1B1D25},0,7.0)
+        let icon = if n > 0 {"bolt.fill"} else {"folder.fill"}
+        let badge = button(page,u.inbox,100+i,rect(5.0,2.0,27.0,28.0),icon,name,if chosen && n == 0 {RED} else {ink})
+        let link = text_button(page,u.inbox,100+i,rect(35.0,14.0,width-48.0,18.0),name,ink,12.0,0.25)
+        let secondary = text_button(page,u.inbox,100+i,rect(35.0,0.0,width-48.0,15.0),detail,if n>0 {ink} else if state=="error" {RED} else {0xAAB2BF},10.0)
+        set(secondary,c"setToolTip:",ns(detail))
+        let description = if chosen {"Proyecto seleccionado"} else {"Mostrar proyecto"}
+        set(link,c"setAccessibilityLabel:",ns("$description ${i+1} de ${desk.len()}, $name, $detail"))
+        set(badge,c"setAccessibilityElement:",0)
+        set(secondary,c"setAccessibilityElement:",0)
+        set(link,c"setToolTip:",ns(if root.is_empty() {detail.clone()} else {"$root\n$detail"}))
+    }
+    let help = if s.grouped {"Separar proyectos en ventanas   ⌥⌘T"} else {"Agrupar proyectos en pestañas   ⌥⌘T"}
+    let _ = button(bar,u.inbox,95,rect(w-231.0,6.0,28.0,32.0),"square.stack",help,if s.grouped {MINT} else {FAINT},1)
+    let _ = button(bar,u.inbox,94,rect(w-199.0,6.0,28.0,32.0),"arrow.right.circle","Siguiente proyecto",FAINT,1)
+    let _ = button(bar,u.inbox,92,rect(w-167.0,6.0,28.0,32.0),"rectangle.split.2x1","Organizar en paralelo   ⌥⌘2",TEXT,1)
+    let _ = button(bar,u.inbox,93,rect(w-135.0,6.0,28.0,32.0),"rectangle","Ampliar proyecto   ⌥⌘1",FAINT,1)
+    let _ = pill(bar,u.inbox,74,rect(w-101.0,8.0,89.0,28.0),"Entorno",0x213339,0x97E2CF,1)
+}
+fn all_strips(desk: Vec<State>) needs { Mac } {
+    for i in 0..desk.len() {project_strip(desk,i)}
+}
+fn overlap(a: str, b: str) -> bool {
+    if a.is_empty() || b.is_empty() {return false}
+    let x = std.text.lower(a)
+    let y = std.text.lower(b)
+    x == y || x == "/" || y == "/" || x.starts_with("$y/") || y.starts_with("$x/")
+}
+fn peer_writer(desk: Vec<State>, index: u64) -> bool {
+    for j in 0..desk.len() {
+        if j==index {continue}
+        for lane in desk[j].hub.lanes {
+            if lane.job.running && lane.editing && overlap(desk[index].root,desk[j].root) {return true}
+        }
+    }
+    false
+}
+test "independent projects can write in parallel but overlapping roots cannot" {
+    assert overlap("/code/A","/code/a/src")
+    assert overlap("/code/b","/code/b")
+    assert !overlap("/code/a","/code/aa")
+    assert !overlap("","/code")
+    assert overlap("/","/code/a")
+}
+
+
+// Transfer the visible window's geometry first. Its hidden successor may have
+// last been on a different monitor or alongside a different combination of panes.
+fn switch_project(mut desk: Vec<State>, current: u64, next: u64) needs { Mac } {
+    if current >= desk.len() || next >= desk.len() {return}
+    let win = desk[next].ui.win
+    if desk[current].grouped && current != next {
+        let origin = desk[current].ui.win
+        if ((get(origin,c"styleMask") | get(win,c"styleMask")) & 16384) == 0 {
+            Mac.resize(win,sel(c"setFrame:display:"),Mac.rect(origin,sel(c"frame")),false)
+        }
+        fit_window(mut desk[next])
+        project_strip(desk,next)
+    }
+    front(desk[next])
+    if desk[current].grouped {
+        for window in desk {
+            if window.ui.win!=win {set(window.ui.win,c"orderOut:",0)}
+        }
+    }
+}
+test "project strip includes the selected project at every supported window size" {
+    for w in [614.0f64,720.0,970.0,1370.0,2500.0] {
+        for total in 1u64..=16u64 {
+            for i in 0u64..total {
+                let (start,limit) = project_slots(w,total,i)
+                assert start <= i && i < limit && limit <= total
+                assert (w-285.0)/(limit-start).to_f64() >= 164.0
+            }
+        }
+    }
+}

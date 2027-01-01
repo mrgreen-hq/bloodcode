@@ -1,0 +1,188 @@
+namespace bloodcode
+
+// Integration fixtures use temporary files and synthetic providers only.
+// Neither provider discovery, preferences nor a live model is needed.
+priv fn adapters_fixture(home: str) -> Hub needs { std.sys.Fs } {
+    let registry = std.path.join(home, "App \"MCP\" & 文件/servers.json")
+    let servers: Vec<Server> = [
+        Server { name: "files", command: "/Mock Tools/Servidor \"A\"", args: ["--root", "a b/文", "a\\b"], enabled: true },
+        Server { name: "docs", command: "https://example.invalid/mcp", args: [], enabled: true },
+        Server { name: "skipped", command: "/Mock Tools/Disabled", args: [], enabled: false },
+    ]
+    assert servers_save(registry, servers) == ""
+    let h = Hub { home: home.clone(), servers: servers_load(registry), registry }
+    for name in ["Claude", "OpenCode", "Antigravity", "Codex"] {
+        let provider = Provider { name: name.clone(), path: "$home/mock bin/$name", hint: "" }
+        h.lanes.push(Lane { provider })
+    }
+    assert h.servers.len() == 3 && enabled_count(h) == 2
+    h
+}
+
+priv fn adapters_echo(args: Vec<str>, home: str, env: Vec<str>) needs { Mac, std.sys.Fs, std.sys.Clock } {
+    // The only executable this fixture launches is the platform echo utility.
+    let j = launch("/bin/echo", args, home, env)
+    defer close_job(mut j)
+    assert j.running && j.error.is_empty()
+    for _ in 0..250u64 {
+        poll_job(mut j)
+        if !j.running { break }
+        std.time.sleep(std.time.millis(10))
+    }
+    assert !j.running && j.status == 0 && j.error.is_empty()
+    let expected = std.text.join(args, " ")
+    // NSTask sends decomposed accents through its file-system representation
+    // on macOS. Compare canonical spellings, keeping spacing and escapes exact.
+    let actual = string_of(get(ns(j.output), c"precomposedStringWithCanonicalMapping"))
+    let canonical = string_of(get(ns(expected), c"precomposedStringWithCanonicalMapping"))
+    assert actual == "$canonical\n"
+}
+
+@target(os: "macos")
+test "adapters Claude uses private session JSON only for editing with active servers" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        defer do_it(pool, c"drain")
+        let root = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move root)?
+        let h = adapters_fixture(root.path())
+        let before = std.sys.Fs.read_text(h.registry)?
+        let prompt = "--literal 'dos palabras' & *\nrevisión 文"
+        for edit in [false, true] {
+            let cfg = config_for(h, 0, edit)
+            let argv = task_args(0, prompt, "sonnet", cfg, edit, h.servers)
+            assert argv.contains("--strict-mcp-config")
+            assert argv[argv.len()-2] == "--" && argv[argv.len()-1] == prompt
+            if edit {
+                assert cfg.ends_with(".json") && cfg.contains("App \"MCP\" & 文件/run-")
+                assert std.path.parent(cfg)? == std.path.parent(h.registry)?
+                assert (std.sys.Fs.lstat(cfg)?.mode & 0o777u16) == 0o600u16
+                assert argv.contains("--mcp-config") && argv.contains(cfg) && argv.contains("acceptEdits")
+                let body = std.sys.Fs.read_text(cfg)?
+                assert !body.contains("bc_skipped")
+                let servers = std.json.Cursor.new(body).field("mcpServers")?
+                let local = servers.field("bc_files")?
+                assert local.field("command")?.as_str()? == h.servers[0].command
+                assert local.field("args")?.index(2)?.as_str()? == "a\\b"
+                assert servers.field("bc_docs")?.field("type")?.as_str()? == "http"
+            } else {
+                assert cfg.is_empty() && !argv.contains("--mcp-config") && argv.contains("plan")
+            }
+            adapters_echo(argv, h.home, [])
+            h.lanes[0].config_path = cfg.clone()
+            release_config(mut h.lanes[0])
+            release_config(mut h.lanes[0])
+            assert h.lanes[0].config_path.is_empty()
+            if edit { assert !std.sys.Fs.exists(cfg)? }
+        }
+        assert std.sys.Fs.read_text(h.registry)? == before
+        for s in mut h.servers { s.enabled = false }
+        assert config_for(h, 0, true).is_empty()
+    }
+}
+
+@target(os: "macos")
+test "adapters OpenCode separates v1 and v2 permissions, config lifetimes and editing" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        defer do_it(pool, c"drain")
+        let root = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move root)?
+        let h = adapters_fixture(root.path())
+        let prompt = "Describe el módulo \"uno\""
+        for v1 in [false, true] {
+            h.lanes[1].custom = if v1 { std.path.join(h.home, ".opencode/bin/opencode") } else { "" }
+            for edit in [false, true] {
+                let cfg = config_for(h, 1, edit)
+                assert cfg.starts_with(h.home) && cfg.ends_with(".json")
+                assert (std.sys.Fs.lstat(cfg)?.mode & 0o777u16) == 0o600u16
+                let json = std.sys.Fs.read_text(cfg)?
+                assert !json.contains("bc_skipped")
+                let doc = std.json.Cursor.new(json)
+                let mcp = doc.field("mcp")?
+                let servers = if v1 { mcp } else { mcp.field("servers")? }
+                if edit {
+                    let cmd = servers.field("bc_files")?.field("command")?
+                    assert cmd.index(0)?.as_str()? == h.servers[0].command
+                    assert cmd.index(2)?.as_str()? == "a b/文"
+                    assert servers.field("bc_docs")?.field("type")?.as_str()? == "remote"
+                } else {
+                    assert !json.contains("bc_files") && !json.contains("bc_docs")
+                    if v1 {
+                        let policy = doc.field("agent")?.field("plan")?.field("permission")?
+                        assert policy.field("bash")?.as_str()? == "deny"
+                        assert policy.field("edit")?.as_str()? == "deny"
+                    } else {
+                        let policy = doc.field("agents")?.field("plan")?.field("permissions")?
+                        assert policy.index(0)?.field("effect")?.as_str()? == "deny"
+                    }
+                }
+                let argv = task_args(1, prompt, "mock/default", cfg, edit, h.servers)
+                assert argv.contains(if edit { "build" } else { "plan" })
+                assert !argv.contains(cfg) && argv[argv.len()-1] == prompt
+                adapters_echo(argv, h.home, ["OPENCODE_CONFIG=$cfg"])
+                h.lanes[1].config_path = cfg.clone()
+                release_config(mut h.lanes[1])
+                assert h.lanes[1].config_path == "" && !std.sys.Fs.exists(cfg)?
+            }
+        }
+        assert servers_load(h.registry).len() == 3
+    }
+}
+
+@target(os: "macos")
+test "adapters Codex overrides precede the prompt and appear only in workspace-write mode" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        defer do_it(pool, c"drain")
+        let root = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move root)?
+        let h = adapters_fixture(root.path())
+        let prompt = "--help; *\nTexto 'literal' 🎯"
+        for edit in [false, true] {
+            let cfg = config_for(h, 3, edit)
+            assert cfg == ""
+            let argv = task_args(3, prompt, "mock-model", cfg, edit, h.servers)
+            assert argv[0] == "exec" && argv.contains("--sandbox")
+            assert argv.contains(if edit { "workspace-write" } else { "read-only" })
+            assert argv[argv.len()-2] == "--" && argv[argv.len()-1] == prompt
+            if edit {
+                let extras = codex_mcp(h.servers)
+                assert extras.len() == 4
+                assert argv.slice(argv.len()-6, argv.len()-2) == extras
+                assert extras[1].contains(r#"command="/Mock Tools/Servidor \"A\"""#)
+                assert extras[1].contains(r#""a\\b""#)
+                assert extras[3].starts_with("mcp_servers.bc_docs=")
+            } else {
+                assert !argv.contains("-c")
+                for arg in argv { assert !arg.contains("mcp_servers.") }
+            }
+            adapters_echo(argv, h.home, [])
+            release_config(mut h.lanes[3])
+        }
+        assert std.sys.Fs.list(std.path.parent(h.registry)?)?.len() == 1
+    }
+}
+
+@target(os: "macos")
+test "adapters concurrent session files never overwrite each other and missing home fails closed" {
+    provide { Mac, std.sys.Host } {
+        let pool = make(c"NSAutoreleasePool")
+        defer do_it(pool, c"drain")
+        let root = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move root)?
+        let h = adapters_fixture(root.path())
+        let a = config_for(h, 0, true)
+        let b = config_for(h, 1, false)
+        assert a != b && std.sys.Fs.exists(a)? && std.sys.Fs.exists(b)?
+        h.lanes[0].config_path = a.clone()
+        h.lanes[1].config_path = b.clone()
+        release_config(mut h.lanes[0])
+        assert !std.sys.Fs.exists(a)? && std.sys.Fs.exists(b)?
+        release_config(mut h.lanes[1])
+        assert !std.sys.Fs.exists(b)? && std.sys.Fs.exists(h.registry)?
+        assert config_for(h, 2, true).is_empty()
+        h.home = ""
+        assert config_for(h, 0, true) == "!" && config_for(h, 1, false) == "!"
+    }
+}
