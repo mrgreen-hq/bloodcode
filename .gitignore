@@ -5,3 +5,11 @@
 *.zip
 .env
 .env.*
+__pycache__/
+*.py[cod]
+*.class
+*.jar
+*.tar.gz
+.idea/
+.vscode/
+*.log

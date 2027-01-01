@@ -1,0 +1,58 @@
+name: Informar de un error
+description: Describe un fallo reproducible en el editor, los agentes o la instalación.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Este informe será público.** Para comunicar una posible vulnerabilidad, usa el [canal privado de seguridad](https://github.com/mrgreen-hq/bloodcode/security/policy).
+        Reproduce el problema con un proyecto de prueba. Omite claves, datos de cuentas, rutas personales y contenido privado.
+  - type: input
+    id: version
+    attributes:
+      label: Versión de BloodCode
+      description: Indica la versión del paquete que descargaste o el identificador del commit que compilaste.
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Plataforma
+      options:
+        - macOS 15 o posterior en Apple Silicon
+        - Windows x64
+        - Ubuntu x64
+        - Otra o varias plataformas
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Entorno
+      description: Indica la versión del sistema operativo. Si intervino un agente, añade el cliente, su versión y el modelo elegido.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir el fallo
+      description: Empieza con una instalación o carpeta de prueba. Incluye la secuencia mínima de acciones.
+      placeholder: |
+        1. Abro una carpeta con dos archivos de texto.
+        2. Modifico el primero y cambio de pestaña.
+        3. Vuelvo al primer archivo.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: ¿Qué esperabas que ocurriera?
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: ¿Qué ocurrió?
+      description: Indica si se repite siempre. Si apareció un error, incluye solo la parte relevante del mensaje y elimina los datos sensibles.
+    validations:
+      required: true

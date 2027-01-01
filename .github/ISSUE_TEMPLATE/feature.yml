@@ -1,0 +1,44 @@
+name: Proponer una mejora
+description: Explica qué tarea quieres resolver y cómo comprobar que funciona.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Busca propuestas similares antes de abrir otra. Los ejemplos serán públicos, así que usa datos ficticios.
+        Si se trata de una vulnerabilidad, sigue la [política de seguridad](https://github.com/mrgreen-hq/bloodcode/security/policy).
+  - type: textarea
+    id: problem
+    attributes:
+      label: ¿Qué tarea quieres realizar?
+      description: Explica cómo la haces hoy y dónde encuentras dificultades.
+    validations:
+      required: true
+  - type: dropdown
+    id: platforms
+    attributes:
+      label: ¿Dónde sería útil?
+      multiple: true
+      options:
+        - macOS 15 o posterior en Apple Silicon
+        - Windows x64
+        - Ubuntu x64
+        - Otra plataforma
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: ¿Qué cambio propones?
+      description: Describe el flujo que te gustaría seguir. Si el cambio implica enviar datos o editar archivos, indica cuándo esperas dar permiso.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: ¿Cómo comprobarías que la mejora resuelve el problema?
+      description: Propón un ejemplo pequeño con un resultado observable.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: ¿Qué alternativas has probado?
