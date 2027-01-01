@@ -70,6 +70,11 @@ class SecurityTest(unittest.TestCase):
             self.write(self.package / name)
             runtime[name] = hashlib.sha256(b"1.2.3").hexdigest()
         self.mock(security.agent_supply, "TK_FILES", hashlib.sha256(security.encode(runtime)).hexdigest())
+        inventory = json.loads(security.sbom.INVENTORY.read_bytes())
+        for item in inventory.values():
+            if "sha256" in item:
+                item["sha256"] = runtime[Path(item["files"]["windows"]).name]
+        (self.root / "scripts/components.json").write_bytes(security.encode(inventory))
 
     @staticmethod
     def write(path):
@@ -105,6 +110,16 @@ class SecurityTest(unittest.TestCase):
         self.assertEqual([s["scope"] for s in steps], ["policy"])
         self.assertEqual(one["status"], "PASSED")
         self.child.assert_not_called()
+
+    def test_promotion_inputs_affect_policy_fingerprint(self):
+        before = security.fingerprint(self.root, "policy", self.package)
+        for name in ("scripts/sbom.py", "scripts/components.json", "THIRD_PARTY_NOTICES.md",
+                     ".github/dependabot.yml", ".github/workflows/scorecard.yml"):
+            path = self.root / name
+            original = path.read_bytes()
+            path.write_bytes(b"changed")
+            self.assertNotEqual(before, security.fingerprint(self.root, "policy", self.package))
+            path.write_bytes(original)
 
     def test_only_expected_commands_and_environment(self):
         private = dict.fromkeys(("TCL_LIBRARY", "TK_LIBRARY", "TCLLIBPATH", "LD_PRELOAD", "MRGREEN_API_KEY",
@@ -219,6 +234,14 @@ class SecurityTest(unittest.TestCase):
             self.windows_runtime()
         self.assertEqual(self.evidence("desktop")[0]["status"], "PASSED")
         self.child.reset_mock()
+        path = self.root / "scripts/components.json"
+        inventory = json.loads(path.read_bytes())
+        for name in ("Tcl", "Tk", "zlib"):
+            changed = {**inventory, name: {**inventory[name], "sha256": "0" * 64}}
+            path.write_bytes(security.encode(changed))
+            self.assertEqual(self.evidence("desktop")[0]["status"], "FAILED")
+            self.child.assert_not_called()
+        path.write_bytes(security.encode(inventory))
         (self.package / "lib/tcl8.6/init.tcl").write_bytes(b"do-not-log")
         self.assertEqual(self.evidence("desktop")[0]["status"], "FAILED")
         self.child.assert_not_called()

@@ -4,19 +4,6 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
-    paths:
-      - 'src/**'
-      - 'icon/**'
-      - 'resources/**'
-      - 'desktop/**'
-      - 'scripts/**'
-      - 'docs/releases/**'
-      - '.github/workflows/**'
-      - 'package.blood'
-      - 'build.sh'
-      - 'VERSION'
-      - 'LICENSE'
-      - 'THIRD_PARTY_NOTICES.md'
 
 permissions:
   contents: read
@@ -26,8 +13,49 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  desktop:
+  changes:
     if: github.event.pull_request.draft == false
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      build: ${{ steps.scope.outputs.build }}
+    steps:
+      - name: Detect package changes
+        id: scope
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          git init -q
+          git fetch -q --no-tags --depth=2 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          test "$(git rev-parse FETCH_HEAD^1)" = "$BASE"
+          test "$(git rev-parse FETCH_HEAD^2)" = "$HEAD_SHA"
+          git diff --name-only --no-renames -z "$BASE" "$GITHUB_SHA" > "$RUNNER_TEMP/paths"
+          build=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              docs/releases/*|THIRD_PARTY_NOTICES.md) ;;
+              docs/*.md|docs/assets/*.svg|docs/assets/*.png) continue ;;
+              .github/ISSUE_TEMPLATE/*.yml|.github/PULL_REQUEST_TEMPLATE.md|.github/CODEOWNERS|.github/labels.yml) continue ;;
+              */*) ;;
+              *.md) continue ;;
+            esac
+            build=true
+            break
+          done < "$RUNNER_TEMP/paths"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+      - name: Check documentation without building
+        if: steps.scope.outputs.build == 'false'
+        run: |
+          git checkout -q --detach "$GITHUB_SHA"
+          python3 -B scripts/check.py
+
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -66,7 +94,8 @@ jobs:
           retention-days: 7
 
   windows:
-    if: github.event.pull_request.draft == false
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: windows-2025
     timeout-minutes: 15
     env:
@@ -111,7 +140,8 @@ jobs:
           retention-days: 7
 
   macos:
-    if: github.event.pull_request.draft == false
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: macos-15
     timeout-minutes: 15
     steps:
@@ -128,3 +158,25 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+
+  verify:
+    needs: [changes, desktop, windows, macos]
+    if: always() && github.event.pull_request.draft == false
+    runs-on: ubuntu-slim
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require all applicable jobs
+        shell: bash
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          BUILD: ${{ needs.changes.outputs.build }}
+          LINUX: ${{ needs.desktop.result }}
+          WINDOWS: ${{ needs.windows.result }}
+          MACOS: ${{ needs.macos.result }}
+        run: |
+          set -euo pipefail
+          case "$CHANGES/$BUILD/$LINUX/$WINDOWS/$MACOS" in
+            success/true/success/success/success|success/false/skipped/skipped/skipped) exit 0 ;;
+            *) echo "Incomplete CI" >&2; exit 1 ;;
+          esac
