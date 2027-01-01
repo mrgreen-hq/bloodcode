@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="title desc">
+  <title id="title">BloodCode · MrGreen</title>
+  <desc id="desc">Editor de código para macOS, Windows y Linux. Una gota coral con dos signos angulares y tres ramas de un grafo.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2=".35">
+      <stop stop-color="#231927"/><stop offset=".48" stop-color="#12141f"/><stop offset="1" stop-color="#112329"/>
+    </linearGradient>
+    <linearGradient id="drop" x1=".22" y1="0" x2=".7" y2="1">
+      <stop stop-color="#ff905f"/><stop offset=".56" stop-color="#ff395f"/><stop offset="1" stop-color="#ce0b46"/>
+    </linearGradient>
+    <linearGradient id="line">
+      <stop stop-color="#ff4967" stop-opacity="0"/><stop offset=".32" stop-color="#ff4967"/><stop offset="1" stop-color="#ff936e"/>
+    </linearGradient>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="4" cy="4" r="1.35" fill="#bafaea" opacity=".18"/>
+    </pattern>
+  </defs>
+  <rect width="1280" height="320" rx="24" fill="url(#bg)"/>
+  <path d="M760 0h496q24 0 24 24v272q0 24-24 24H760Z" fill="url(#dots)"/>
+  <g fill="none" stroke-width="3">
+    <path d="M800 160h126q24 0 42-18l42-42q18-18 42-18h228" stroke="#7edac2"/>
+    <path d="M800 160h480" stroke="url(#line)"/>
+    <path d="M922 160q26 0 44 18l42 42q18 18 42 18h230" stroke="#9081d7"/>
+    <g fill="#141b24" stroke-width="5">
+      <g stroke="#7edac2"><circle cx="1052" cy="82" r="10"/><circle cx="1196" cy="82" r="10"/></g>
+      <g stroke="#ff6c79"><circle cx="920" cy="160" r="12"/><circle cx="1124" cy="160" r="10"/></g>
+      <circle stroke="#ac9deb" cx="1076" cy="238" r="10"/>
+    </g>
+  </g>
+  <g transform="translate(16 310) scale(.29 -.29)">
+    <path d="M497 810C505 821 519 821 527 810C601 713 768 571 768 438C768 302 659 198 512 198C365 198 256 302 256 438C256 571 423 713 497 810Z" fill="url(#drop)"/>
+    <path d="M497 810C423 713 256 571 256 438C256 302 365 198 512 198Q542 198 565 202C339 302 419 584 516 816Z" fill="#fff" opacity=".12"/>
+    <path d="M456 529 361 445 456 361M568 529 663 445 568 361" stroke="#fff" fill="none" stroke-width="50" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g font-family="Inter, 'Helvetica Neue', Arial, sans-serif">
+    <text x="293" y="91" fill="#7edac2" font-weight="700" letter-spacing="5" font-size="21">MRGREEN   /   EDITOR</text>
+    <text x="284" y="192" fill="#f8f9ff" font-weight="700" font-size="109" letter-spacing="-5">BloodCode</text>
+    <text x="293" y="248" fill="#c3c9db" font-size="28" letter-spacing="1">macOS   ·   Windows   ·   Linux</text>
+  </g>
+</svg>

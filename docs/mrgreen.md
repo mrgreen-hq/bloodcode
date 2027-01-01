@@ -1,5 +1,7 @@
 # MrGreen en BloodCode
 
+Esta página detalla la edición de macOS. Para las claves por tarea y las diferencias de los clientes portátiles, consulta [Windows y Linux](desktop.md).
+
 ## Elegir un modelo
 
 Puedes comenzar con una tarea breve como «Explica esta función y sugiere una prueba para una entrada vacía». Con **Adjuntar selección** se incluye el fragmento que marques. La tarea incorpora la ruta relativa del archivo en foco si pertenece al proyecto. Revisa el texto y la selección antes de enviar. El servicio puede procesar datos fuera de tu Mac.
@@ -34,4 +36,4 @@ En la versión 0.5.0, Lite tiene la menor tarifa de referencia del [catálogo](h
 
 El catálogo y los argumentos viven en [mrgreen.blood](../src/mrgreen.blood), la ejecución de la CLI en [sessions.blood](../src/sessions.blood) y [runner.blood](../src/runner.blood), y la API directa en [connect.blood](../src/connect.blood), [transport.blood](../src/transport.blood) y [api_agent.blood](../src/api_agent.blood).
 
-Ejecuta los [controles de compilación](../README.md#compilar-y-probar) con Blood 0.0.28. Las pruebas de MrGreen cubren el catálogo, los destinos, la ausencia de clave, el cambio de modelo, la longitud de la tarea, la exclusión de herramientas y la protección de las salidas. La verificación adicional en macOS usó Claude Code 2.1.352 con respuestas simuladas en loopback. Las pruebas locales no acreditan la disponibilidad del servicio en producción.
+Ejecuta los [controles de compilación](macos.md#compilar-y-probar) con Blood 0.0.28. Las pruebas de MrGreen cubren el catálogo, los destinos, la ausencia de clave, el cambio de modelo, la longitud de la tarea, la exclusión de herramientas y la protección de las salidas. La verificación adicional en macOS usó Claude Code 2.1.352 con respuestas simuladas en loopback. Las pruebas locales no acreditan la disponibilidad del servicio en producción.

@@ -1,0 +1,60 @@
+![BloodCode · Guía de contribución](docs/assets/contribute.svg)
+
+Gracias por probar BloodCode. Para informar de un fallo, empieza con un [ejemplo reproducible](https://github.com/mrgreen-hq/bloodcode/issues/new/choose) que use archivos inventados. Para una vulnerabilidad, sigue la [política de seguridad](SECURITY.md). Revisa también el [código de conducta](CODE_OF_CONDUCT.md).
+
+## Preparar un cambio
+
+1. Comprueba si ya hay una incidencia. Si vas a cambiar una interfaz, el formato de almacenamiento o un permiso, explica primero cómo afectaría a proyectos existentes.
+2. Crea una bifurcación en GitHub y una rama corta desde `main`. Agrupa código, pruebas, manual y nota de cambios en el mismo PR. Usa una identidad de Git que quieras hacer pública.
+3. Reproduce el fallo antes de modificar el código. Incluye el caso de error además del comportamiento normal. Para agentes usa transportes simulados, mensajes inventados y ejecutables de prueba. Las pruebas no necesitan claves ni consultas reales.
+4. Comprueba el cambio localmente. Abre el PR como borrador mientras iteras. Describe riesgos, cómo probar y qué sistemas verificaste. Márcalo listo cuando termine tu revisión.
+
+## Compilar y probar
+
+Ejecuta los comandos desde la raíz del repositorio con Python 3.9 o posterior. En Windows puedes sustituir `python3` por `py -3`. Los controles comunes son locales.
+
+```sh
+python3 scripts/check.py
+python3 -B -m unittest discover -s scripts
+python3 -B -m unittest discover -s desktop/packaging
+git diff --check
+```
+
+### Windows y Linux
+
+Se necesita un JDK 21 con `java`, `jar` y `javac` en la ruta. La primera compilación descarga cuatro JAR desde Maven Central y verifica sus SHA-256. Con la caché de `build/deps` preparada puedes añadir `--offline`. El script regenera los directorios de salida en `build/`.
+
+```sh
+python3 desktop/build.py --test
+java -jar build/desktop/BloodCode.jar
+```
+
+Las pruebas abren una ventana temporal. En Linux sin escritorio usa `xvfb-run -a python3 desktop/build.py --test`. Para construir los dos paquetes en Ubuntu instala `gcc-mingw-w64-x86-64-posix` y `binutils-mingw-w64-x86-64`. En macOS puedes definir `ZIG` con la ruta de Zig 0.15.2. La primera ejecución descarga los dos runtimes y sus fuentes desde BellSoft y verifica las sumas fijadas en [package.py](desktop/package.py).
+
+```sh
+python3 desktop/package.py --version "$(cat VERSION)" --output build/dist
+```
+
+Comprueba los paquetes en una carpeta nueva con espacios en su nombre. Abre un proyecto, guarda una copia, edita externamente un archivo abierto y comprueba el aviso al guardar. Los dos lanzadores aceptan `--smoke-test` para abrir la interfaz y un archivo temporal sin iniciar agentes.
+
+### macOS
+
+Se necesitan macOS 15 o posterior, Apple Silicon y las herramientas de línea de comandos de Xcode. Elige un compilador Blood 0.0.28 con sus archivos de distribución o deja que el script descargue el archivo oficial con SHA-256 fijado.
+
+```sh
+scripts/macos.sh
+open build/BloodCode.app
+```
+
+Para usar una instalación local, ejecuta `BLOOD=/ruta/a/blood scripts/macos.sh`. El [manual nativo](docs/macos.md#compilar-y-probar) detalla los comandos individuales.
+
+## Criterios de revisión
+
+- Mantén la edición local independiente de la red y respeta el contenido sin guardar. En cambios de disco comprueba archivos externos, enlaces, codificación y fechas de modificación.
+- Revisa las dos implementaciones cuando cambien los modelos. Una ruta desconocida debe fallar antes de enviar datos. Comprueba cancelación, límites, permisos y ausencia de claves en registros.
+- Si actualizas dependencias, verifica su procedencia y licencia. Actualiza las versiones, sumas, avisos y pruebas correspondientes. Fija las acciones externas por SHA completo y limita los permisos al trabajo que los necesita.
+- En cambios visuales incluye una captura con datos de ejemplo. En cambios de distribución sigue la [guía de entregas](docs/distribution.md). Las etiquetas de publicación quedan a cargo de los responsables del proyecto.
+
+## Permiso para contribuir
+
+BloodCode tiene una [licencia de uso personal y comercial por separado](LICENSE). Al enviar una contribución para incorporarla al proyecto, declaras que tienes derecho a aportarla. Conservas tu autoría y otorgas a los titulares de BloodCode una licencia no exclusiva, mundial, gratuita, irrevocable y por toda la vigencia de los derechos para reproducir, modificar, distribuir y sublicenciar tu contribución dentro de BloodCode, incluidas las versiones comerciales. Identifica cualquier código de terceros y sus términos. Si necesitas autorización de tu empleador, obtenla antes de enviar el cambio.

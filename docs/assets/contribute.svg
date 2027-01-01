@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="208" viewBox="0 0 1280 208" role="img" aria-labelledby="title">
+  <title id="title">BloodCode · Guía de contribución</title>
+  <rect width="1280" height="208" rx="22" fill="#161a26"/>
+  <g font-family="'Helvetica Neue', Arial, sans-serif" font-weight="700">
+    <text x="64" y="73" fill="#ff758b" font-size="22" letter-spacing="4">MRGREEN   /   BLOODCODE</text>
+    <text x="60" y="150" fill="#f8f9ff" font-size="62" letter-spacing="-2">Guía de contribución</text>
+  </g>
+  <g fill="none" stroke-width="4">
+    <path stroke="#7edac2" d="M824 72h456"/>
+    <path stroke="#ff758b" d="M888 72c40 0 40 66 80 66h132c40 0 40-66 80-66"/>
+    <g fill="#161a26">
+      <circle stroke="#7edac2" cx="888" cy="72" r="12"/><circle stroke="#7edac2" cx="1180" cy="72" r="12"/>
+      <circle stroke="#ff758b" cx="1000" cy="138" r="10"/><circle stroke="#ff758b" cx="1072" cy="138" r="10"/>
+    </g>
+  </g>
+</svg>

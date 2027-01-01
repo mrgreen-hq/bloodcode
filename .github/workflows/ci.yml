@@ -1,0 +1,108 @@
+name: BloodCode CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'icon/**'
+      - 'resources/**'
+      - 'desktop/**'
+      - 'scripts/**'
+      - 'docs/releases/**'
+      - '.github/workflows/**'
+      - 'package.blood'
+      - 'build.sh'
+      - 'VERSION'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare JDK and packaging tools
+        run: |
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix xvfb xauth fonts-dejavu-core
+      - name: Verify desktop and release checks
+        run: |
+          python3 scripts/check.py
+          python3 -B -m unittest discover -s scripts
+          python3 -B -m unittest discover -s desktop/packaging
+          xvfb-run -a python3 desktop/build.py --test
+      - name: Package and launch Linux
+        run: |
+          version=$(cat VERSION)
+          python3 desktop/package.py --version "$version" --output build/dist
+          tar -xzf "build/dist/BloodCode-$version-linux-x64.tar.gz" -C "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/BloodCode/bloodcode" --version)" = "BloodCode $version"
+          xvfb-run -a "$RUNNER_TEMP/BloodCode/bloodcode" --smoke-test
+      - name: Store Linux and runtime source
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: linux
+          path: build/dist/*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - name: Store Windows
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: windows
+          path: build/dist/*-windows-x64.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    if: github.event.pull_request.draft == false
+    needs: desktop
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: windows
+      - name: Launch Windows package
+        shell: pwsh
+        run: |
+          $zip = Get-Item 'BloodCode-*-windows-x64.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'Editor test'
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dir
+          $exe = Join-Path $dir 'BloodCode\BloodCode.exe'
+          $proc = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -Wait -PassThru
+          if ($proc.ExitCode -ne 0) { throw "Windows launcher exited with $($proc.ExitCode)" }
+
+  macos:
+    if: github.event.pull_request.draft == false
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify and package native macOS
+        run: scripts/macos.sh
+      - name: Store macOS
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: macos
+          path: build/dist/*-macos-arm64.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
