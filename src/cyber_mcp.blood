@@ -1,0 +1,157 @@
+namespace bloodcode
+
+// One process per stdio client. No filesystem, network or shell capabilities.
+priv fn rpc_error(id:str, code:i64) -> str {
+    let reason = match code {
+        -32700 => "Invalid JSON",
+        -32600 => "Invalid request",
+        -32601 => "Unknown method",
+        -32002 => "Not initialized",
+        _ => "Invalid parameters",
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":\"$reason\"}}"
+}
+
+priv fn rpc_ok(id:str, result:str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$result}"
+}
+
+priv fn rpc_text(obj:std.json.DocNode, key:str) -> str {
+    let .Some(field) = obj.get(key) else {return ""}
+    field.as_str() ?? ""
+}
+
+priv fn rpc_tools() -> str {
+    r#"{"tools":[{"name":"bloodcode_alert_summary","description":"Cuenta alertas por severidad en JSON local.","annotations":{"readOnlyHint":true,"destructiveHint":false,"openWorldHint":false,"idempotentHint":true},"inputSchema":{"type":"object","properties":{"platform":{"type":"string","enum":["wazuh","elastic","sentinel"]},"alerts":{"type":"string","description":"Exportación JSON como texto, de 1 a 200 alertas"}},"required":["platform","alerts"],"additionalProperties":false}}]}"#
+}
+
+priv fn rpc_prompts() -> str {
+    let items = "{\"prompts\":["
+    let names = ["triage","timeline","remediation"]
+    let titles = ["Triaje defensivo de alertas","Preparar una cronología de incidente","Plan de remediación y verificación"]
+    for i in 0..names.len() {
+        if i!=0 {items.push(",")}
+        items.push("{\"name\":\"bloodcode_${names[i]}\",\"description\":\"${titles[i]}\",")
+        items.push(r#""arguments":[{"name":"platform","description":"wazuh, elastic, sentinel","required":true},{"name":"caseId","description":"Referencia sin datos personales"},{"name":"alerts","description":"Exportación JSON como texto"}]}"#)
+    }
+    "$items]}"
+}
+
+priv fn rpc_call(id:str, params:std.json.DocNode, tool:bool) -> str {
+    let name = rpc_text(params,"name")
+    let .Some(args) = params.get("arguments") else {return rpc_error(id,-32602)}
+    if !(args.kind() is .Object) {return rpc_error(id,-32602)}
+    let fields = args.fields()
+    while fields.next(args) is .Some(field) {
+        let key = field.key_str()
+        if (key!="platform" && key!="alerts" && (tool || key!="caseId")) ||
+            field.value.as_str().is_none() {return rpc_error(id,-32602)}
+    }
+    let platform = rpc_text(args,"platform")
+    let alerts = rpc_text(args,"alerts")
+    if tool {
+        if name!="bloodcode_alert_summary" || args.len()!=2 {return rpc_error(id,-32602)}
+        let summary = cyber_summary(platform,alerts)
+        if summary.is_empty() {
+            return rpc_ok(id,r#"{"content":[{"type":"text","text":"Revisa la plataforma y los datos de entrada."}],"isError":true}"#)
+        }
+        let safe = std.json.encode(summary)
+        return rpc_ok(id,"{\"content\":[{\"type\":\"text\",\"text\":$safe}],\"isError\":false}")
+    }
+    let skill = match name {
+        "bloodcode_triage" => "triage",
+        "bloodcode_timeline" => "timeline",
+        "bloodcode_remediation" => "remediation",
+        _ => return rpc_error(id,-32602),
+    }
+    let draft = cyber_draft(CyberRequest{skill,case_id:rpc_text(args,"caseId"),platform},alerts)
+    if draft.is_empty() {return rpc_error(id,-32602)}
+    let safe = std.json.encode(draft)
+    rpc_ok(id,"{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":$safe}}]}")
+}
+
+priv fn rpc_id(value:std.json.DocNode) -> str {
+    if value.as_str() is .Some(text) && text.len()<=128 {return std.json.encode(text)}
+    if value.kind() is .Number {
+        let raw = value.raw_bytes()
+        let first = if raw[0]=='-' {1u64} else {0u64}
+        if raw.len()-first>18 {return ""}
+        for i in first..raw.len() {if raw[i]<'0' || raw[i]>'9' {return ""}}
+        return std.text.from_utf8_lossy(raw)
+    }
+    ""
+}
+
+priv fn cyber_rpc(raw:str, mut phase:u64) -> str {
+    let options = std.json.ParseOptions{max_depth:16,surrogates:.Reject}
+    let doc = try {std.json.Doc.parse_with(raw,options)?} catch {std.json.Bad {..} => return rpc_error("null",-32700)}
+    let req = doc.root()
+    if !cyber_unique(req) {return rpc_error("null",-32700)}
+    let method = rpc_text(req,"method")
+    if rpc_text(req,"jsonrpc")!="2.0" || method.is_empty() {return rpc_error("null",-32600)}
+    let .Some(value) = req.get("id") else {
+        if phase==1 && method=="notifications/initialized" {phase=2}
+        return ""
+    }
+    let id = rpc_id(value)
+    if id.is_empty() {return rpc_error("null",-32600)}
+    if req.get("params") is .Some(params) && !(params.kind() is .Object) {return rpc_error(id,-32602)}
+    if method=="ping" {return rpc_ok(id,"{}")}
+    if method=="initialize" {
+        let .Some(params) = req.get("params") else {return rpc_error(id,-32602)}
+        let version = rpc_text(params,"protocolVersion")
+        if phase!=0 || version.is_empty() {return rpc_error(id,-32602)}
+        let protocol = match version {
+            "2025-06-18" | "2025-03-26" | "2024-11-05" => version.clone(),
+            _ => "2025-11-25",
+        }
+        phase = 1
+        return rpc_ok(id,"{\"capabilities\":{\"tools\":{},\"prompts\":{}},\"serverInfo\":{\"name\":\"mrgreen-cyber\",\"version\":\"0.6.1\"},\"protocolVersion\":\"$protocol\"}")
+    }
+    if phase!=2 {return rpc_error(id,-32002)}
+    if method=="tools/list" {return rpc_ok(id,rpc_tools())}
+    if method=="prompts/list" {return rpc_ok(id,rpc_prompts())}
+    if method!="tools/call" && method!="prompts/get" {return rpc_error(id,-32601)}
+    let .Some(params) = req.get("params") else {return rpc_error(id,-32602)}
+    rpc_call(id,params,method=="tools/call")
+}
+
+// Drain overlong frames through LF without growing the buffer. Preserve a
+// partial UTF-8 sequence until the complete request has arrived.
+fn cyber_stdio() needs {std.sys.Stdio} fails {std.sys.IoError} {
+    let phase=0u64
+    let chunk=std.bytes.Bytes.with_capacity(8192)
+    let frame=std.bytes.Bytes.with_capacity(4096)
+    let oversized=false
+    loop {
+        chunk.clear()
+        let n=std.sys.Stdio.read_in(mut chunk)?
+        if n==0 {return}
+        let bytes=chunk.view_of()
+        let start=0u64
+        for i in 0..n {
+            if bytes[i]!=10 {continue}
+            if frame.len()+i-start>262144 {oversized=true}
+            if !oversized {frame.push_bytes(bytes[start..i])}
+            let reply=if oversized {rpc_error("null",-32700)} else {cyber_rpc(frame.to_str() ?? "",mut phase)}
+            if !reply.is_empty() {std.sys.Stdio.write_out(std.bytes.of_str("$reply\n").view_of())?}
+            frame.clear()
+            oversized=false
+            start=i+1
+        }
+        if frame.len()+n-start>262144 {oversized=true}
+        if !oversized && start<n {frame.push_bytes(bytes[start..n])}
+    }
+}
+
+test "cyber stdio requires initialization and rejects duplicate or unknown inputs" {
+    let phase=0u64
+    let list=r#"{"id":1,"jsonrpc":"2.0","method":"tools/list"}"#
+    assert cyber_rpc(list,mut phase).contains("-32002")
+    assert cyber_rpc(r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"2025-11-25"}}"#,mut phase).contains("mrgreen-cyber")
+    assert cyber_rpc(list,mut phase).contains("-32002")
+    assert cyber_rpc(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,mut phase).is_empty()
+    assert cyber_rpc(list,mut phase).contains("bloodcode_alert_summary")
+    assert cyber_rpc(r#"{"jsonrpc":"2.0","id":2,"id":3,"method":"ping"}"#,mut phase).contains("-32700")
+    assert cyber_rpc(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"bloodcode_alert_summary","arguments":{"platform":"elastic","alerts":"[]","path":"example"}}}"#,mut phase).contains("-32602")
+}

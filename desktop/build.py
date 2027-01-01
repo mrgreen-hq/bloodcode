@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import urllib.request
 import zipfile
 
@@ -85,6 +86,7 @@ def main():
             if test.name.endswith("Test.java"):
                 run("java", "-ea", "-cp", str(tests) + os.pathsep + str(jar), "bloodcode." + test.stem)
         run("java", "-jar", jar, "--smoke-test")
+        run(sys.executable, "-B", "scripts/security.py", "--profile", "desktop")
 
 
 if __name__ == "__main__":

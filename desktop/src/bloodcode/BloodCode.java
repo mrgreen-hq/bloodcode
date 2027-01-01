@@ -9,17 +9,22 @@ import java.nio.file.Path;
 import java.util.Objects;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
+import static bloodcode.BloodCode.Palette.*;
 
 /** One independent editor, agent and project per window. */
 public final class BloodCode {
     static final String VERSION = BloodCode.class.getPackage().getImplementationVersion();
-    static final Color MINT = new Color(0x7EDAC2);
-    static final Color MUTED = new Color(0xA3AFBF);
-    static final Color SURFACE = new Color(0x1B1F29);
-    static final Color CANVAS = new Color(0x14171F);
-    static final Color CORAL = new Color(0xFF758B);
-    static final Image ICON = new ImageIcon(Objects.requireNonNull(
-            BloodCode.class.getResource("/bloodcode.png"))).getImage();
+
+    // Command-line modes must run without initializing the desktop toolkit.
+    static final class Palette {
+        static final Color MINT = new Color(0x7EDAC2);
+        static final Color MUTED = new Color(0xA3AFBF);
+        static final Color SURFACE = new Color(0x1B1F29);
+        static final Color CANVAS = new Color(0x14171F);
+        static final Color CORAL = new Color(0xFF758B);
+        static final Image ICON = new ImageIcon(Objects.requireNonNull(
+                BloodCode.class.getResource("/bloodcode.png"))).getImage();
+    }
 
     final JFrame frame = new JFrame();
     final EditorTabs tabs;
@@ -96,6 +101,8 @@ public final class BloodCode {
         item(edit, "Ir a línea…", "ctrl G", tabs::goToLine);
         JMenu agent = bar.add(new JMenu("Agentes"));
         item(agent, "Escribir tarea", "ctrl L", agents::focusTask);
+        item(agent, "MrGreen Cyber…", "ctrl alt U", agents::openCyber);
+        item(agent, "Revisión de seguridad…", "ctrl shift U", agents::reviewSafety);
         item(agent, "Revisar y enviar…", "ctrl ENTER", agents::submit);
         item(agent, "Detener", "ctrl shift PERIOD", agents::stop);
         item(agent, "Abrir chat web", "ctrl shift I", agents::chat);
@@ -241,6 +248,10 @@ public final class BloodCode {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("--cyber-mcp")) {
+            CyberMcp.serve(System.in, System.out);
+            return;
+        }
         if (args.length == 1 && args[0].equals("--version")) {
             System.out.println("BloodCode " + VERSION);
             return;

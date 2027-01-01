@@ -1,0 +1,191 @@
+namespace bloodcode
+
+// The detector is local and deterministic. Match ASCII markers on borrowed
+// bytes so the scanner never needs a copy of the prompt or its credentials.
+priv fn safety_at(text: str, at: u64, marker: str) -> bool {
+    if at + marker.len() > text.len() { return false }
+    for i in 0..marker.len() {
+        if std.text.ascii_lower(text.byte(at + i)) != marker.byte(i) { return false }
+    }
+    true
+}
+
+priv fn safety_word(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '-' || c == '_'
+}
+
+priv fn safety_literal(text: str, at: u64, size: u64, extended: bool) -> bool {
+    if at + size > text.len() { return false }
+    for i in at..at + size {
+        let c = text.byte(i)
+        if safety_word(c) { continue }
+        if extended && (c == '.' || c == '/' || c == '+' || c == '=') { continue }
+        return false
+    }
+    true
+}
+
+priv fn safety_space(text: str, start: u64, horizontal: bool) -> u64 {
+    let i = start
+    while i < text.len() {
+        let c = text.byte(i)
+        if c != ' ' && c != '\t' && (horizontal || c < 10 || c > 13) { break }
+        i += 1
+    }
+    i
+}
+
+priv fn safety_authorization(text: str, at: u64) -> bool {
+    let i = safety_space(text, at, true)
+    if safety_at(text, i, "bearer") { i += 6 }
+    else if safety_at(text, i, "basic") { i += 5 }
+    else { return false }
+    let p = safety_space(text, i, true)
+    if p == i { return false }
+    // Count scalars rather than bytes, just as the portable edition does.
+    for _ in 0..8 {
+        if p >= text.len() { return false }
+        let c = text.byte(p)
+        if c == '"' || c == 39 || c == ' ' || (c >= 9 && c <= 13) { return false }
+        p += std.text.decode_char(text, p).len
+    }
+    true
+}
+
+priv fn safety_assignment(text: str, at: u64) -> bool {
+    let i = at
+    if i < text.len() && (text.byte(i) == '"' || text.byte(i) == 39) { i += 1 }
+    i = safety_space(text, i, false)
+    if i == text.len() || (text.byte(i) != ':' && text.byte(i) != '=') { return false }
+    i = safety_space(text, i + 1, false)
+    if i < text.len() && (text.byte(i) == '"' || text.byte(i) == 39) { i += 1 }
+    safety_literal(text, i, 12, true)
+}
+
+priv fn safety_credential(text: str) -> bool {
+    let prefixes = ["sk-", "ghp_", "github_pat_", "xoxb-"]
+    let fields = ["api_key", "api-key", "apikey", "access_token", "client_secret", "password", "token"]
+    for i in 0..text.len() {
+        let c = std.text.ascii_lower(text.byte(i))
+        if c == 's' || c == 'g' || c == 'x' {
+            for prefix in prefixes {
+                if safety_at(text, i, prefix) && safety_literal(text, i + prefix.len(), 16, false) {
+                    return true
+                }
+            }
+        }
+        if c == 'a' && safety_at(text, i, "authorization:") && safety_authorization(text, i + 14) {
+            return true
+        }
+        if c != 'a' && c != 'c' && c != 'p' && c != 't' { continue }
+        if i > 0 && safety_word(text.byte(i - 1)) { continue }
+        for field in fields {
+            if safety_at(text, i, field) && safety_assignment(text, i + field.len()) { return true }
+        }
+    }
+    false
+}
+
+// Scan all controls before considering keys, even if a credential appears first.
+// The marker sets and literal lookahead are bounded independently of text size.
+fn agent_risk(text: str) -> str {
+    for c in text.chars() {
+        if c == 0 || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) {
+            return "control"
+        }
+    }
+    for i in 0..text.len() {
+        if text.byte(i) != '-' || !safety_at(text, i, "-----begin ") { continue }
+        for label in ["private", "rsa private", "ec private", "openssh private", "encrypted private", "dsa private"] {
+            if safety_at(text, i + 11, label) && safety_at(text, i + 11 + label.len(), " key-----") {
+                return "private-key"
+            }
+        }
+    }
+    if safety_credential(text) { "credential" } else { "" }
+}
+
+// This is a filename policy only. The caller still checks project membership
+// and filesystem metadata before reading anything from disk.
+fn sensitive_attachment(path: str) -> bool {
+    let parts = std.text.ascii_lower_str(path).replace("\\", "/").split("/")
+    if parts.is_empty() { return false }
+    for part in parts {
+        if part == ".ssh" || part == ".aws" { return true }
+    }
+    let name = parts[parts.len() - 1]
+    name == ".env" || name.starts_with(".env.") || name == ".npmrc" ||
+    name == ".netrc" || name == ".pypirc" || name == "credentials.json" ||
+    name == "id_rsa" || name == "id_ed25519" || name.ends_with(".pem") ||
+    name.ends_with(".p12") || name.ends_with(".pfx") || name.ends_with(".key") ||
+    name.ends_with(".jks")
+}
+
+fn agent_risk_message(code: str) -> str {
+    match code {
+        "" => "",
+        "control" => "Elimina los caracteres nulos o de control bidireccional antes de enviar el texto.",
+        "private-key" => "El texto parece incluir una clave privada. Retírala antes de continuar.",
+        "credential" => "El texto parece incluir una credencial. Sustitúyela por una referencia a una variable.",
+        _ => "Revisa el contenido antes de compartirlo con el agente.",
+    }
+}
+
+test "agent safety rejects controls and prioritizes private keys" {
+    for c in ["\0", "\u{202A}", "\u{202B}", "\u{202C}", "\u{202D}", "\u{202E}",
+              "\u{2066}", "\u{2067}", "\u{2068}", "\u{2069}"] {
+        assert agent_risk("Texto 📝 $c") == "control"
+    }
+    for kind in ["", "RSA ", "DSA ", "EC ", "ENCRYPTED ", "OPENSSH "] {
+        let header = "-----BEGIN ${kind}PRIVATE KEY-----"
+        assert agent_risk("Token = 123456789012\n$header") == "private-key"
+        assert agent_risk("$header\u{2066}") == "control"
+    }
+    assert agent_risk("-----BEGIN PUBLIC KEY-----").is_empty()
+    assert agent_risk("自然\r\n\tárbol \u{2029}\u{2065}\u{206A}").is_empty()
+}
+
+test "agent safety applies exact length and assignment boundaries" {
+    for scheme in ["bEaReR", "BASIC"] {
+        assert agent_risk("Authorization:\t$scheme\tAbCd+0==") == "credential"
+        assert agent_risk("Authorization: $scheme a€🔎!2:3@") == "credential"
+        assert agent_risk("Authorization: $scheme a€🔎!2:3\"").is_empty()
+        assert agent_risk("AUTHORIZATION:$scheme 1234567").is_empty()
+        assert agent_risk("AUTHORIZATION:${scheme}123456789").is_empty()
+    }
+    for prefix in ["sk-", "ghp_", "github_pat_", "xoxb-"] {
+        assert agent_risk("🔎${prefix}0123456789AbCd_-") == "credential"
+        assert agent_risk("${prefix}0123456789AbCd_").is_empty()
+        assert agent_risk("${prefix}0123456789AbCd./extra").is_empty()
+    }
+    for field in ["api_key", "api-key", "APIKEY", "Access_Token", "client_secret", "Password", "token"] {
+        assert agent_risk("export $field = '01234567./+='") == "credential"
+        assert agent_risk("{\"$field\"\t: \"123456789012\"}") == "credential"
+        assert agent_risk("'$field'\r\n=\n'012345678901'") == "credential"
+        assert agent_risk("$field=0123456789A").is_empty()
+        assert agent_risk("sample_${field}=123456789012").is_empty()
+    }
+    assert agent_risk(r#"API_KEY="$VARIABLE_DE_ENTORNO""#).is_empty()
+    assert agent_risk("Explica el manejo de tokens y contraseñas.").is_empty()
+    assert agent_risk("").is_empty()
+    let padding = std.text.repeat("a-", 47990)
+    assert agent_risk("${padding}token=123456789012").is_empty()
+    assert agent_risk("$padding  token=123456789012") == "credential"
+}
+
+test "agent safety distinguishes exact sensitive filenames and path segments" {
+    for path in [".env", ".ENV.example", "/app/.env.local", ".npmrc", ".netrc", ".pypirc",
+                 "C:\\user\\Credentials.JSON", ".ssh/config", "/.AWS/data", "u\\.Ssh\\sub\\a",
+                 "id_rsa", "ID_ED25519", "a.PEM", "a.p12", "a.pfx", "sub/a.Key", "sub/a.jks"] {
+        assert sensitive_attachment(path)
+    }
+    for path in ["", "env", ".environment", ".npmrc.txt", ".ssh2/file", "aws/data", "id_rsa.pub",
+                 "doc/credentials.json.md", "src/key.ts", "docs/a.pem.txt", "tokens.txt"] {
+        assert !sensitive_attachment(path)
+    }
+    for code in ["control", "private-key", "credential", "unknown-input"] {
+        let message = agent_risk_message(code)
+        assert !message.is_empty() && !message.contains("unknown-input")
+    }
+    assert agent_risk_message("").is_empty()
+}

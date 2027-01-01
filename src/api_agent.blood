@@ -1,11 +1,11 @@
 namespace bloodcode
 
-priv fn public_lite(a:Connection) -> bool {
+fn public_lite(a:Connection) -> bool {
     a.preset==GREEN_PROFILE && a.confirmed_model==GREEN_LITE
 }
 
 priv fn step_config(a:Connection) -> str {
-    if !api_problem(a,a.run_model).is_empty() {return ""}
+    if !api_problem(a,a.run_model).is_empty() || !agent_problem(a.run_model,a.prompt,a.key).is_empty() {return ""}
     if public_lite(a) && (a.steps!=0 || a.use_tools || !a.source.is_empty()) {return ""}
     http_config(a.kind,a.base,a.run_model,a.key,a.prompt)
 }
@@ -13,6 +13,17 @@ priv fn step_config(a:Connection) -> str {
 // An API job has no command runner. Its optional tools are pure operations
 // on a snapshot of the single document the user chose at confirmation time.
 fn run_http_step(mut h:Hub) needs { Mac,std.sys.Fs } {
+    // Check the entire message again after every local document read.
+    let guard = agent_problem(h.link.run_model,h.link.prompt,h.link.key)
+    if guard!="" {
+        h.lanes[4].job=Job{status:1,error:guard.clone()}
+        h.lanes[4].log="Envío bloqueado · $guard"
+        h.link.prompt=""
+        h.link.source=""
+        h.link.use_tools=false
+        h.link.trace=""
+        return
+    }
     let cfg = step_config(h.link)
     let j = launch_http(cfg)
     if !j.running {
@@ -37,9 +48,14 @@ fn api_task(mut s: State, notice: str = "") needs { Mac,std.sys.Fs } {
     let error = api_problem(a,model)
     if !error.is_empty() {let _ = alert("Revisa la conexión",error);return}
     let lite = public_lite(a)
-    let tools = !lite && get(s.hub.edit,c"state")==1
-    let selection = get(s.hub.context,c"state")==1
+    let cyber = s.hub.lanes[4].cyber
+    let tools = !cyber && !lite && get(s.hub.edit,c"state")==1
+    let selection = !cyber && get(s.hub.context,c"state")==1
+    let attachment = attachment_problem(s.docs[s.active].path,selection || tools)
+    if attachment!="" {let _=alert("Revisión de seguridad",attachment);return}
     let prompt = session_prompt(s,false)
+    let guard = agent_problem(model,prompt,a.key)
+    if guard!="" {let _=alert("Revisión de seguridad",guard);return}
     if prompt=="" || prompt.len()>96000 {let _=alert("Revisa la tarea","Comprueba la selección y limita la solicitud a 96 kB.");return}
     if lite && !lite_prompt_valid(prompt) {
         let _=alert("Acorta la tarea de Lite","La consulta completa, incluida la selección, admite hasta 10 000 unidades UTF-16.")
@@ -47,12 +63,13 @@ fn api_task(mut s: State, notice: str = "") needs { Mac,std.sys.Fs } {
     }
     let doc = s.docs[s.active]
     let extra = if selection {"También se compartirá la selección.\n"} else {""}
-    let scope = if tools {"El agente podrá pedir líneas o buscar texto en ${doc.name}, incluidos cambios sin guardar. Hasta 4 solicitudes."}
+    let scope = if cyber {"Cyber · Una solicitud con el texto de la tarea, sin ruta ni documento."}
+                else if tools {"El agente podrá pedir líneas o buscar texto en ${doc.name}, incluidos cambios sin guardar. Hasta 4 solicitudes."}
                 else {"Una solicitud con tu tarea y la ruta relativa del archivo en foco, si pertenece al proyecto."}
     let terms = if lite {"Consulta pública sin clave, sujeta a cuota. Lite solo recibe texto y no usa herramientas."}
                 else {"La API puede generar cargos. No tiene acceso a comandos, MCP ni escritura."}
     let message = "$notice${a.base}\nModelo · $model\nProyecto · ${base_name(s.root)}\n\n$extra$scope\n\n$terms"
-    let reading = if lite {""} else {flow_read_option(notice,s.root,doc.path)}
+    let reading = if lite || cyber {""} else {flow_read_option(notice,s.root,doc.path)}
     if reading!="" {
         message.push("\n\n«Enviar con lectura» permite además pedir líneas y búsquedas en $reading, incluidos cambios sin guardar. Hasta 4 solicitudes.")
     }
@@ -74,7 +91,7 @@ fn api_task(mut s: State, notice: str = "") needs { Mac,std.sys.Fs } {
     redraw_hub(s.hub,s.root)
 }
 priv fn flow_read_option(notice:str,root:str,path:str)->str needs {std.sys.Fs} {
-    if notice.is_empty() || root.is_empty() || !path.starts_with("$root/") {return ""}
+    if sensitive_attachment(path) || notice.is_empty() || root.is_empty() || !path.starts_with("$root/") {return ""}
     let relative=std.path.relative(root,path)
     if !change_source(relative) || !change_path(root,relative) || (std.path.resolve(path) ?? "")!=path {return ""}
     relative
@@ -101,6 +118,8 @@ fn finish_http(mut h:Hub) needs {Mac,std.sys.Fs} {
     let job = h.lanes[4].job
     let good = job.status==0 && !job.truncated && job.error.is_empty() && !h.lanes[4].stopped
     let answer = if good {redact_reply(http_reply(h.link.kind,job.output),h.link.key)} else {""}
+    let blocked = !agent_risk(answer).is_empty()
+    if blocked {answer=""}
     let code = job.status
     let limit = job.truncated || code==63
     h.lanes[4].job.output = ""
@@ -115,6 +134,7 @@ fn finish_http(mut h:Hub) needs {Mac,std.sys.Fs} {
         }
     }
     let message = if h.lanes[4].stopped {"Consulta detenida."}
+        else if blocked {"Respuesta bloqueada por seguridad. No se compartirá con otros agentes."}
         else if !answer.is_empty() {answer.clone()}
         else if limit {"La respuesta supera 125 kB. Solicita un resultado más breve."}
         else if public_lite(h.link) {"Lite no respondió. Inténtalo más tarde o abre https://chat.mrgreen.sh/ para consultar sin clave."}
@@ -209,5 +229,21 @@ test "MrGreen Lite is text only even if tool state survives a provider switch" {
         h.lanes[4].job=Job{status:22,output:"error detail"}
         finish_http(mut h)
         assert h.lanes[4].log.contains("https://chat.mrgreen.sh/") && !h.lanes[4].log.contains("error detail")
+    }
+}
+
+test "agent guard blocks the next HTTP turn if an authorized read contains a credential" {
+    provide {Mac,std.sys.Host} {
+        let h = Hub{link:Connection{use_tools:true,steps:1,source:"token=synthetic-secret",prompt:"revisa"}}
+        for _ in 0..5u64 {h.lanes.push(Lane{provider:Provider{name:"test",path:"",hint:""}})}
+        h.lanes[4].job = Job{status:0,output:r#"{"choices":[{"message":{"content":"{\"bc\":\"lines\",\"from\":1,\"count\":1}"}}]}"#}
+        finish_http(mut h)
+        assert h.link.steps==1 && !h.link.use_tools && h.link.prompt.is_empty() && h.link.source.is_empty()
+        assert h.lanes[4].job.status!=0 && !h.lanes[4].job.running && h.lanes[4].job.output.is_empty()
+        assert !h.lanes[4].log.contains("synthetic") && h.lanes[4].log.contains("bloqueado")
+        h.lanes[4].job=Job{status:0,output:r#"{"choices":[{"message":{"content":"password=synthetic-secret"}}]}"#}
+        finish_http(mut h)
+        assert h.lanes[4].job.status!=0 && h.lanes[4].job.output.is_empty()
+        assert !h.lanes[4].log.contains("synthetic")
     }
 }

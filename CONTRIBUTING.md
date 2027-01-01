@@ -58,3 +58,7 @@ Para usar una instalación local, mantén el compilador fuera del repositorio. B
 ## Permiso para contribuir
 
 BloodCode tiene una [licencia de uso personal y comercial por separado](LICENSE). Al enviar una contribución para incorporarla al proyecto, declaras que tienes derecho a aportarla. Conservas tu autoría y otorgas a los titulares de BloodCode una licencia no exclusiva, mundial, gratuita, irrevocable y por toda la vigencia de los derechos para reproducir, modificar, distribuir y sublicenciar tu contribución dentro de BloodCode, incluidas las versiones comerciales. Identifica cualquier código de terceros y sus términos. Si necesitas autorización de tu empleador, obtenla antes de enviar el cambio.
+
+## Cambios en MrGreen Cyber
+
+Mantén el mismo contrato en las dos implementaciones y prueba datos sintéticos tanto válidos como inválidos. Comprueba el rechazo de claves duplicadas, límites y controles de adjuntos, la ausencia de texto original en los recuentos y la cancelación de un reemplazo de borrador. Actualiza las habilidades y el [manual de Cyber](docs/security-harness.md) junto con el código. Incluye en el PR los resultados de los perfiles de seguridad que hayas ejecutado sin subir los recibos locales ni datos de incidentes.

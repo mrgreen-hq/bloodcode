@@ -23,10 +23,16 @@ export BLOOD BLOOD_OFFLINE=1
 "$BLOOD" lint
 "$BLOOD" test --release --engine native --guard
 ./build.sh
+python3 -B scripts/security.py --profile macos
 out="$PWD/build/dist/BloodCode-$version-macos-arm64.zip"
 stage="$temp/package"
 mkdir -p "$stage/licenses/blood"
 cp LICENSE THIRD_PARTY_NOTICES.md "$stage/"
+for skill in triage timeline remediation; do
+    directory="cyber/skills/mrgreen-cyber-$skill"
+    mkdir -p "$stage/$directory"
+    cp "desktop/$directory/SKILL.md" "$stage/$directory/"
+done
 for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
     cp "$(dirname "$BLOOD")/$file" "$stage/licenses/blood/"
 done

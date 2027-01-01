@@ -1,5 +1,12 @@
 # Historial de BloodCode
 
+## [0.6.1](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.6.1) · Preliminar · 2027-01-01 UTC
+
+- [MrGreen Cyber](docs/security-harness.md) en el editor de las tres plataformas. Triaje, cronología y remediación con un borrador de solo texto y recuentos locales de Wazuh, Elastic Security y Microsoft Sentinel.
+- Servidor MCP por entrada y salida estándar, tres prompts, una herramienta y tres archivos de habilidades incluidos en los paquetes.
+- Revisión local de mensajes, archivos, modelos y respuestas. Se bloquean adjuntos sensibles y entregas incompletas entre agentes.
+- Pruebas del protocolo sobre los ejecutables, validación de dependencias y controles de compilación. [Notas de la versión](docs/releases/0.6.1.md).
+
 ## [0.6.0](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.6.0) · Preliminar · 2027-01-01 UTC
 
 - Nuevas ediciones para Windows y Linux x64 con entorno Java 21 incluido, búsqueda de archivos, pestañas, resaltado, reemplazo y detección de cambios externos.

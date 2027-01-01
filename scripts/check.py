@@ -18,6 +18,15 @@ def check():
         raise ValueError("Inconsistent macOS version")
     if not (ROOT / "docs/releases" / (version + ".md")).is_file():
         raise ValueError("Missing release notes")
+    if f'\\"version\\":\\"{version}\\"' not in (ROOT / "src/cyber_mcp.blood").read_text():
+        raise ValueError("Inconsistent MCP version")
+    for skill in ("triage", "timeline", "remediation"):
+        name = "mrgreen-cyber-" + skill
+        entry = ROOT / "desktop/cyber/skills" / name / "SKILL.md"
+        guide = entry.read_text(encoding="utf-8")
+        if (entry.resolve() != entry or not guide.startswith(f"---\nname: {name}\ndescription: ")
+                or "bloodcode_alert_summary" not in guide or "bloodcode_" + skill not in guide):
+            raise ValueError("Invalid Cyber skill " + name)
     for svg in (ROOT / "docs/assets").glob("*.svg"):
         xml.parse(svg)
     for file in [*ROOT.glob("*.md"), *(ROOT / "docs").rglob("*.md")]:

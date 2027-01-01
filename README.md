@@ -4,27 +4,37 @@
 
 <p align="center">
   <a href="https://github.com/mrgreen-hq/bloodcode/actions/workflows/ci.yml"><img alt="Pruebas de BloodCode" src="https://github.com/mrgreen-hq/bloodcode/actions/workflows/ci.yml/badge.svg?event=pull_request"></a>
-  <a href="https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.6.0"><img alt="Versión preliminar 0.6.0" src="https://img.shields.io/badge/preliminar-v0.6.0-ff758b?labelColor=282d3d"></a>
+  <a href="https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.6.1"><img alt="Versión preliminar 0.6.1" src="https://img.shields.io/badge/preliminar-v0.6.1-ff758b?labelColor=282d3d"></a>
   <a href="LICENSE"><img alt="Licencia de uso personal" src="https://img.shields.io/badge/licencia-uso_personal-7edac2?labelColor=282d3d"></a>
 </p>
 
 **BloodCode es un editor de código con agentes de IA opcionales.** Trabaja sin conexión, selecciona una función y pide a un agente que la explique, revise o proponga pruebas. Antes de enviar la tarea puedes revisar el texto, el destino y los permisos.
 
-[Descargar](#descargas) · [Primeros pasos](#prueba-con-una-función) · [Modelos](#modelos-de-mrgreen) · [Cambios](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
+[Descargar](#descargas) · [MrGreen Cyber](#mrgreen-cyber) · [Primeros pasos](#prueba-con-una-función) · [Modelos](#modelos-de-mrgreen) · [Cambios](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
 
 ## Descargas
 
-**0.6.0 · Versión preliminar.** Elige tu plataforma y extrae el paquete completo. Windows y Linux incluyen su propio entorno Java 21. Puedes usar el editor sin instalar ninguna herramienta de IA.
+**0.6.1 · Versión preliminar.** Elige tu plataforma y extrae el paquete completo. Windows y Linux incluyen su propio entorno Java 21. Puedes usar el editor sin instalar ninguna herramienta de IA.
 
 | Sistema | Paquete | Cómo iniciar |
 | --- | --- | --- |
-| Windows x64 | [Descargar ZIP](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.6.0/BloodCode-0.6.0-windows-x64.zip) | Extraer todo y abrir `BloodCode\BloodCode.exe` |
-| Linux x64 con escritorio | [Descargar tar.gz](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.6.0/BloodCode-0.6.0-linux-x64.tar.gz) | Extraer y ejecutar `./BloodCode/bloodcode` |
-| macOS 15+ · Apple Silicon | [Descargar ZIP](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.6.0/BloodCode-0.6.0-macos-arm64.zip) | Abrir `BloodCode.app` |
+| Windows x64 | [Descargar ZIP](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.6.1/BloodCode-0.6.1-windows-x64.zip) | Extraer todo y abrir `BloodCode\BloodCode.exe` |
+| Linux x64 con escritorio | [Descargar tar.gz](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.6.1/BloodCode-0.6.1-linux-x64.tar.gz) | Extraer y ejecutar `./BloodCode/bloodcode` |
+| macOS 15+ · Apple Silicon | [Descargar ZIP](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.6.1/BloodCode-0.6.1-macos-arm64.zip) | Abrir `BloodCode.app` |
 
-Compara tu descarga con [SHA256SUMS](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.6.0/SHA256SUMS) antes de abrirla. La aplicación de macOS tiene firma local sin notarización y el ejecutable de Windows carece de firma de editor. Si el sistema bloquea la aplicación, puedes [compilar desde el código fuente](CONTRIBUTING.md#compilar-y-probar).
+Compara tu descarga con [SHA256SUMS](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.6.1/SHA256SUMS) antes de abrirla. La aplicación de macOS tiene firma local sin notarización y el ejecutable de Windows carece de firma de editor. Si el sistema bloquea la aplicación, puedes [compilar desde el código fuente](CONTRIBUTING.md#compilar-y-probar).
 
 ![BloodCode 0.6.0 con un proyecto TypeScript de ejemplo, pestañas de código y una pregunta preparada en el panel de agentes](docs/assets/desktop.png)
+
+## MrGreen Cyber
+
+Abre **Agentes → MrGreen Cyber…** y elige **Triaje**, **Cronología** o **Remediación**. Puedes empezar con una guía sin datos o seleccionar una exportación JSON de Wazuh, Elastic Security o Microsoft Sentinel. BloodCode calcula los totales en tu equipo. El borrador incluye la tarea, la plataforma, la referencia opcional y los recuentos por gravedad. Tú decides si lo envías al agente.
+
+<p align="center">
+  <img src="docs/assets/mrgreen-cyber.png" width="680" alt="Triaje de doce alertas sintéticas de Wazuh con una crítica, seis altas, dos medias y tres bajas. Vista previa para la API directa de MrGreen.">
+</p>
+
+Los tres paquetes incluyen un servidor MCP local y tres habilidades para otros clientes de agentes. [Prueba un caso de ejemplo, consulta los formatos y conecta tu cliente](docs/security-harness.md).
 
 ## Prueba con una función
 
@@ -52,7 +62,8 @@ Los modelos de pago pueden generar consumo en tu cuenta. La clave se solicita po
 | Archivos locales, pestañas, búsqueda y resaltado | Sí | Sí |
 | MrGreen y agentes de consola opcionales | Sí | Sí |
 | Cambios de archivos por agentes | Vista de cambios y comparación | Aviso por pestaña y recarga |
-| Grafo de código, flujos por etapas y servidores MCP del editor | Sí | Pendiente |
+| MrGreen Cyber, servidor MCP local y revisión de seguridad | Sí | Sí |
+| Grafo de código, flujos por etapas y gestión de servidores MCP externos | Sí | Pendiente |
 | Interfaz | Blood y AppKit | Java 21 y Swing |
 
 Consulta el [manual de macOS](docs/macos.md), el de [Windows y Linux](docs/desktop.md) o el [contrato de los modelos](docs/mrgreen.md). Para proponer mejoras, usa las [plantillas de incidencias](https://github.com/mrgreen-hq/bloodcode/issues/new/choose) y la [guía de contribución](CONTRIBUTING.md).

@@ -202,6 +202,11 @@ fn pump(mut desk: Vec<State>, app: u64, menu_inbox: u64) needs { Mac, std.sys.Fs
 }
 pub fn main() {
     provide { Mac, std.sys.Host } {
+        let args = std.os.args()
+        if args.len()==1 && args[0]=="--cyber-mcp" {
+            try {cyber_stdio()?} catch {std.sys.IoError {..} => return}
+            return
+        }
         let pool = make(c"NSAutoreleasePool")
         let app = get(cls(c"NSApplication"),c"sharedApplication")
         set(app,c"setActivationPolicy:",0)
@@ -209,7 +214,6 @@ pub fn main() {
         let router = make(c"NSMenuItem")
         install_menu(app,router)
         let home = std.sys.Env.var("HOME") ?? ""
-        let args = std.os.args()
         let desk = Vec.new<State>()
         let group = Vec.new<str>()
         let has_folder = false

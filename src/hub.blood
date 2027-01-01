@@ -4,7 +4,7 @@ struct Lane {
     provider: Provider, model: str = "", prompt: str = "", job: Job = Job {},
     custom: str = "", log: str = "", last: str = "", config_path: str = "",
     editing: bool = false, stopped: bool = false, version: bool = false, folder: str = "",
-    flow_step: u64 = 99
+    cyber: bool = false, flow_step: u64 = 99
 }
 struct Hub {
     link: Connection = Connection{},
@@ -66,9 +66,10 @@ fn hub_setup(u: Shell, home: str) -> Hub needs { Mac, std.sys.Fs } {
     let outer = panel(root,rect(bounds(root).w-340.0,25.0,340.0,h),PANEL,17)
     let _ = panel(outer,rect(0.0,0.0,1.0,h),BORDER,16)
     let _ = button(outer,u.inbox,51,rect(12.0,h-35.0,24.0,28.0),"sparkles","Agentes  ⌘L",RED,8)
-    let _ = label(outer,rect(41.0,h-33.0,87.0,22.0),"Agentes",TEXT,15.0,0.32,8)
-    let _ = pill(outer,u.inbox,25,rect(127.0,h-34.0,84.0,25.0),"Cambios",0x2B303B,TEXT,8)
-    let _ = pill(outer,u.inbox,52,rect(217.0,h-34.0,68.0,25.0),"MCP",0x2B303B,TEXT,8)
+    let _ = label(outer,rect(41.0,h-33.0,65.0,22.0),"Agentes",TEXT,15.0,0.32,8)
+    let _ = pill(outer,u.inbox,85,rect(108.0,h-34.0,58.0,25.0),"Cyber",0x193D36,0x89DFB8,8)
+    let _ = pill(outer,u.inbox,25,rect(170.0,h-34.0,71.0,25.0),"Cambios",0x2B303B,TEXT,8)
+    let _ = pill(outer,u.inbox,52,rect(245.0,h-34.0,46.0,25.0),"MCP",0x2B303B,TEXT,8)
     let _ = button(outer,u.inbox,50,rect(295.0,h-35.0,32.0,28.0),"sidebar.right","Ocultar agentes  ⇧⌘L",FAINT,8)
     let _ = panel(outer,rect(1.0,h-43.0,339.0,1.0),BORDER,10)
     let y = h-44.0
@@ -102,7 +103,8 @@ fn hub_setup(u: Shell, home: str) -> Hub needs { Mac, std.sys.Fs } {
     set(get(claude,c"cell"),c"setSendsActionOnEndEditing:",1)
     mut_hub.claude_model = claude
     mut_hub.settings = button(body,u.inbox,57,rect(296.0,y-182.0,30.0,29.0),"slider.horizontal.3","Elegir ejecutable y guardar modelo",FAINT,8)
-    mut_hub.heading = label(body,rect(17.0,y-216.0,135.0,18.0),"ACTIVIDAD",FAINT,10.5,0.40,8)
+    mut_hub.heading = label(body,rect(17.0,y-216.0,101.0,18.0),"ACTIVIDAD",FAINT,10.5,0.40,8)
+    let _ = button(body,u.inbox,69,rect(119.0,y-220.0,30.0,28.0),"checkmark.shield","Revisión de seguridad  ⇧⌘U",BLUE,8)
     let _ = button(body,u.inbox,68,rect(154.0,y-220.0,30.0,28.0),"arrowshape.turn.up.right","Pasar respuesta a otro agente  ⇧⌘J",BLUE,8)
     let _ = button(body,u.inbox,59,rect(189.0,y-220.0,30.0,28.0),"arrow.left.arrow.right","Comparar el editor con el disco",FAINT,8)
     let _ = button(body,u.inbox,55,rect(222.0,y-220.0,30.0,28.0),"stethoscope","Comprobar versión sin enviar código",FAINT,8)
@@ -152,8 +154,11 @@ fn traffic(h: Hub) needs { Mac } {
     let fixed = h.active==4 && h.link.preset==GREEN_PROFILE
     set(h.model,c"setEditable:",if fixed {0} else {1})
     let lite = (fixed && h.link.confirmed_model==GREEN_LITE) || (h.active==0 && field_value(h.claude_model).trim()==GREEN_LITE)
-    if lite {set(h.edit,c"setState:",0)}
-    set(h.edit,c"setEnabled:",if lite {0} else {1})
+    let cyber = h.lanes[h.active].cyber
+    if lite || cyber {set(h.edit,c"setState:",0)}
+    if cyber {set(h.context,c"setState:",0)}
+    set(h.context,c"setEnabled:",if cyber {0} else {1})
+    set(h.edit,c"setEnabled:",if lite || cyber {0} else {1})
     set(h.edit,c"setTitle:",ns(if h.active == 4 {"Leer archivo"} else {"Permitir edición"}))
     set(h.settings,c"setToolTip:",ns(if h.active == 4 {"Configurar API"} else {"Elegir ejecutable y guardar modelo"}))
     set(h.stop,c"setEnabled:",if on {1} else {0})
@@ -166,6 +171,7 @@ fn redraw_hub(h: Hub, root: str) needs { Mac } {
     let name = lane.provider.name
     set(h.heading,c"setStringValue:",ns("SALIDA   /   ${std.text.upper(name)}"))
     let text = if lane.log != "" {lane.log.clone()}
+        else if lane.cyber {"MrGreen Cyber   ·   Solo texto\n\nSe omiten la selección y la ruta del documento. Para una tarea normal elige Agentes → Salir de Cyber y vaciar tarea."}
         else if h.active==4 {
             if h.link.preset==GREEN_PROFILE && h.link.confirmed_model==GREEN_LITE {
                 "MrGreen   ·   Lite sin clave\n\nSolo texto. Se comparte tu tarea, la ruta relativa del archivo en foco y la selección si la adjuntas. Límite de 10 000 unidades UTF-16.\n\nCambia de modelo en Entorno   ⇧⌘I"
@@ -184,7 +190,8 @@ fn redraw_hub(h: Hub, root: str) needs { Mac } {
     let project = if root == "" {"Abre una carpeta   ⇧⌘O"} else {base_name(root)}
     let n = enabled_count(h)
     let green = h.active==0 && green_requested(lane.model)
-    banner(h,if h.active == 4 {"$project     ·     API   /   solo lectura"}
+    banner(h,if lane.cyber {"Cyber  ·  Solo texto  ·  Salir desde Agentes"}
+             else if h.active == 4 {"$project     ·     API   /   solo lectura"}
              else if green {"$project     ·     MrGreen sin MCP"} else {"$project     ·     MCP activos $n"})
 
 }
@@ -200,11 +207,11 @@ fn show_lane(h: Hub, root: str) needs { Mac } {
     redraw_hub(h,root)
 }
 fn stash(mut h: Hub) needs { Mac } {
-    let model = field_value(if h.active==0 {h.claude_model} else {h.model}).trim()
-    let prompt = string_of(get(h.prompt,c"string"))
+    let model = agent_field(if h.active==0 {h.claude_model} else {h.model})
+    let prompt = agent_text(get(h.prompt,c"string"))
     h.lanes[h.active].model = model.clone()
     h.lanes[h.active].prompt = prompt
-    if h.active < 4 { store_pref("model.${h.active}",model) }
+    if h.active < 4 && agent_problem(model,"",h.link.key).is_empty() { store_pref("model.${h.active}",model) }
 }
 fn enabled_count(h: Hub) -> u64 {
     let n = 0u64

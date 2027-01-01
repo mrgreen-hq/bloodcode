@@ -1,5 +1,6 @@
 package bloodcode;
 
+import bloodcode.AgentClient.Draft;
 import bloodcode.AgentClient.Provider;
 import java.awt.*;
 import java.io.IOException;
@@ -8,15 +9,25 @@ import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.concurrent.ExecutionException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.text.AbstractDocument;
+import javax.swing.text.AttributeSet;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.DocumentFilter;
 import static bloodcode.BloodCode.*;
+import static bloodcode.BloodCode.Palette.*;
 
 @SuppressWarnings("serial")
 final class AgentPanel extends JPanel {
+    private static final String SECURITY_TASK =
+            "Revisa solo el fragmento compartido. ¿Qué permisos requiere y qué datos lee, guarda o transmite? "
+            + "Propón cómo reducir los permisos y proteger esos datos. "
+            + "No ejecutes comandos, no modifiques archivos y omite cualquier secreto.";
     private final Path root;
     private final EditorTabs tabs;
     private final Runnable refresh;
@@ -29,12 +40,14 @@ final class AgentPanel extends JPanel {
     private final JTextArea answer = area(7, false);
     private final JCheckBox attach = new JCheckBox("Adjuntar selección");
     private final JCheckBox edit = new JCheckBox("Permitir edición");
+    private final JButton leaveCyber = button("Salir de Cyber", () -> setCyberMode(false));
     private final JButton binary = button("Elegir ejecutable…", this::chooseBinary);
     private final JButton send = primary("Revisar y enviar", this::submit);
     private final JButton cancel = button("Detener", this::stop);
     private final JLabel access = label(" ", MINT, 12);
     private final JLabel state = label("RESPUESTA", MUTED, 12);
     private AgentClient client;
+    private boolean cyberMode;
 
     private static JTextArea area(int rows, boolean editable) {
         JTextArea text = new JTextArea(rows, 20);
@@ -66,6 +79,16 @@ final class AgentPanel extends JPanel {
         JPanel title = new JPanel(new BorderLayout());
         title.add(label("AGENTES", CORAL, 13));
         title.add(button("Chat web ↗", this::chat), BorderLayout.EAST);
+        JButton cyber = button("MrGreen Cyber…", this::openCyber);
+        cyber.setForeground(MINT);
+        cyber.setBackground(new Color(0x213B38));
+        cyber.setIcon(new CyberPanel.Shield(17));
+        cyber.setIconTextGap(8);
+        cyber.setToolTipText("Preparar una revisión defensiva o conectar por MCP   ·   Ctrl+Alt+U");
+        var taskHeading = new JPanel(new BorderLayout());
+        taskHeading.add(label("TAREA    /    Ctrl+Intro", MUTED, 12));
+        taskHeading.add(leaveCyber, BorderLayout.EAST);
+        leaveCyber.setToolTipText("Conservar el borrador y habilitar los controles de adjunto y edición.");
         JPanel suggestions = row(
             button("Explicar", () -> suggest("Explica este código paso a paso.")),
             button("Revisar", () -> suggest("Revisa el código. Prioriza posibles errores y su impacto.")),
@@ -74,6 +97,22 @@ final class AgentPanel extends JPanel {
         task.setName("task");
         task.getAccessibleContext().setAccessibleName("Tarea del agente");
         task.setToolTipText("Escribe una tarea y pulsa Ctrl+Intro para revisar el envío.");
+        // A paste over the whole draft produces a temporary removal event. Only
+        // release the permissions lock when the completed operation left no text.
+        ((AbstractDocument) task.getDocument()).setDocumentFilter(new DocumentFilter() {
+            private void afterEdit(FilterBypass buffer) {
+                if (cyberMode && buffer.getDocument().getLength() == 0) setCyberMode(false);
+            }
+            @Override public void remove(FilterBypass buffer, int offset, int length) throws BadLocationException {
+                super.remove(buffer, offset, length);
+                afterEdit(buffer);
+            }
+            @Override public void replace(FilterBypass buffer, int offset, int length, String text,
+                                          AttributeSet attributes) throws BadLocationException {
+                super.replace(buffer, offset, length, text, attributes);
+                afterEdit(buffer);
+            }
+        });
         ((JTextField) model.getEditor().getEditorComponent()).getDocument().addDocumentListener(new DocumentListener() {
             public void insertUpdate(DocumentEvent e) { updateAccess(); }
             public void removeUpdate(DocumentEvent e) { updateAccess(); }
@@ -85,8 +124,8 @@ final class AgentPanel extends JPanel {
         model.setRenderer(plain);
         model.addActionListener(e -> updateAccess());
         model.setToolTipText("En las CLI puedes dejar el modelo vacío para usar el predeterminado.");
-        for (JComponent c : new JComponent[]{title, provider, model, binary, access, suggestions,
-                label("TAREA    /    Ctrl+Intro", MUTED, 12), new JScrollPane(task), row(attach, edit), row(send, cancel), state}) {
+        for (JComponent c : new JComponent[]{title, provider, model, binary, access, cyber, suggestions,
+                taskHeading, new JScrollPane(task), row(attach, edit), row(send, cancel), state}) {
             c.setAlignmentX(LEFT_ALIGNMENT);
             c.setMaximumSize(new Dimension(Integer.MAX_VALUE, c.getPreferredSize().height));
             top.add(c);
@@ -101,6 +140,7 @@ final class AgentPanel extends JPanel {
         scroll.getVerticalScrollBar().setUnitIncrement(20);
         add(scroll);
         cancel.setEnabled(false);
+        leaveCyber.setVisible(false);
         changeProvider();
     }
 
@@ -127,9 +167,9 @@ final class AgentPanel extends JPanel {
 
     private void updateAccess() {
         String name = modelName();
-        boolean writable = AgentClient.canEdit(selected(), name);
+        boolean writable = !cyberMode && AgentClient.canEdit(selected(), name);
         edit.setEnabled(writable);
-        if (!writable) edit.setSelected(false);
+        if (!writable && !cyberMode) edit.setSelected(false);
         access.setText(AgentClient.LITE.equals(name) ? "Sin clave   ·   Lite en activación"
                 : AgentClient.requiresKey(selected(), name) ? "Clave de MrGreen por tarea"
                 : "Cuenta configurada en la CLI");
@@ -154,6 +194,51 @@ final class AgentPanel extends JPanel {
 
     void focusTask() { task.requestFocusInWindow(); }
 
+    void openCyber() {
+        var panel = new CyberPanel(this::cyberSelection, (String) provider.getSelectedItem(), selected() == Provider.MRGREEN,
+                text -> useCyberDraft(text, this::confirmReplacement));
+        panel.open(this);
+    }
+
+    String cyberSelection() {
+        String relative = tabs.focusedPath();
+        if (relative.isEmpty() || AgentSafety.sensitiveAttachment(root.resolve(relative).toString())
+                || !AgentSafety.risk(relative).isEmpty()) throw new IllegalArgumentException();
+        return tabs.selectedText();
+    }
+
+    private boolean confirmReplacement() {
+        String[] choices = {"Conservar", "Reemplazar"};
+        return JOptionPane.showOptionDialog(this,
+                "Ya hay texto en la tarea. ¿Reemplazarlo por el borrador de MrGreen Cyber?",
+                "Reemplazar borrador", JOptionPane.DEFAULT_OPTION, JOptionPane.WARNING_MESSAGE,
+                null, choices, choices[0]) == 1;
+    }
+
+    boolean useCyberDraft(String text, BooleanSupplier confirm) {
+        if (text == null || text.isBlank() || !AgentSafety.risk(text).isEmpty()) return false;
+        if (!task.getText().isBlank() && !confirm.getAsBoolean()) return false;
+        task.setText(text);
+        setCyberMode(true);
+        task.setCaretPosition(0);
+        status.accept("MrGreen Cyber · Solo texto · Borrador sin enviar");
+        SwingUtilities.invokeLater(this::focusTask);
+        return true;
+    }
+
+    private void setCyberMode(boolean enabled) {
+        cyberMode = enabled;
+        leaveCyber.setVisible(enabled);
+        attach.setSelected(false);
+        edit.setSelected(false);
+        attach.setEnabled(!enabled);
+        String hint = enabled ? "Vacía la tarea o sal de Cyber para cambiar estos permisos." : null;
+        attach.setToolTipText(hint);
+        edit.setToolTipText(hint);
+        updateAccess();
+        if (!enabled) status.accept("Modo Cyber desactivado · Sin adjunto ni edición");
+    }
+
     void chat() {
         try {
             Desktop.getDesktop().browse(URI.create("https://chat.mrgreen.sh/"));
@@ -175,23 +260,93 @@ final class AgentPanel extends JPanel {
         JOptionPane.showMessageDialog(this, text, "Agentes", JOptionPane.WARNING_MESSAGE);
     }
 
+    private Draft draft() {
+        String prompt = task.getText().strip();
+        String path = null;
+        if (!cyberMode && attach.isSelected()) {
+            String relative = tabs.focusedPath();
+            path = relative.isEmpty() ? "" : root.resolve(relative).toString();
+            if (!AgentSafety.sensitiveAttachment(path)) {
+                String snippet = tabs.selectedText();
+                if (snippet.isEmpty()) path = "";
+                else prompt += "\n\nSelección de " + relative + "\n" + snippet;
+            }
+        }
+        return new Draft(selected(), modelName(), prompt, edit.isSelected(), path);
+    }
+
+    private String problem(Draft draft) {
+        if (cyberMode && (attach.isSelected() || draft.edit())) {
+            return "Cyber admite solo texto. Vacía la tarea o usa «Salir de Cyber» para cambiar los permisos.";
+        }
+        String issue = draft.problem();
+        if (!issue.isEmpty()) return issue;
+        // A selection can be inspected on its own, but sending requires a task.
+        if (task.getText().isBlank()) return "Escribe una tarea.";
+        if (draft.edit() && tabs.hasDirty()) return "Guarda los cambios antes de permitir edición.";
+        return "";
+    }
+
+    /** Report metadata only. Never interpolate the draft, selection or local paths. */
+    String safetyReport() {
+        Draft draft = draft();
+        String issue = problem(draft);
+        Provider p = draft.provider();
+        String name = draft.model();
+        String destination = AgentClient.destination(p, name);
+        boolean keyed = AgentClient.requiresKey(p, name);
+        String modelInfo = destination.isEmpty() ? "Modelo no válido" : name.isEmpty() ? "Predeterminado" : name;
+        String auth = destination.isEmpty() ? "Por determinar"
+                : keyed ? "Clave de MrGreen por tarea. Puede generar cargos."
+                : AgentClient.LITE.equals(name) ? "Lite sin clave personal" : "Cuenta de la CLI";
+        String editing = cyberMode ? "Desactivada por Cyber" : !AgentClient.canEdit(p, name) ? "No disponible"
+                : draft.edit() ? "Solicitada en disco" : "Desactivada";
+        String attachment = cyberMode ? "Desactivado por Cyber" : draft.attachment() == null ? "Ninguno"
+                : draft.attachment().isEmpty() ? "Falta seleccionar texto"
+                : AgentSafety.sensitiveAttachment(draft.attachment()) ? "Bloqueado por la ruta del archivo"
+                : "Selección y ruta relativa";
+        String client = p == Provider.MRGREEN ? "La API recibe solo el texto revisado."
+                : "La CLI se ejecuta con tus permisos y recibe el texto en sus argumentos. "
+                  + "Puede acceder al proyecto y transmitir datos."
+                  + (keyed ? " Claude recibe la clave en el entorno del proceso." : "")
+                  + (binaries.containsKey(p) ? "" : " Falta elegir el ejecutable.");
+        return (issue.isEmpty() ? "Sin coincidencias en los controles locales." : "Envío bloqueado. " + issue)
+                + "\n\n" + provider.getSelectedItem() + "   /   " + modelInfo
+                + "\nDestino   ·   " + (destination.isEmpty() ? "Por determinar" : destination)
+                + "\nAcceso   ·   " + auth
+                + "\nEdición   ·   " + editing
+                + "\nAdjunto   ·   " + attachment
+                + "\n\n" + client
+                + "\n\nEsta revisión local no envía datos. Puede omitir secretos. Comprueba el texto antes de enviarlo.";
+    }
+
+    void reviewSafety() {
+        JTextArea report = area(17, false);
+        report.setColumns(46);
+        report.setText(safetyReport() + "\n\nPuedes añadir esta tarea al borrador con la edición desactivada."
+                + "\n\n" + SECURITY_TASK);
+        report.setCaretPosition(0);
+        String[] options = {"Cerrar", "Añadir al borrador"};
+        int choice = JOptionPane.showOptionDialog(this, new JScrollPane(report), "Revisión de seguridad",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.PLAIN_MESSAGE, null, options, options[0]);
+        if (choice == 1) addSafetyTask();
+    }
+
+    void addSafetyTask() {
+        edit.setSelected(false);
+        suggest(SECURITY_TASK);
+    }
+
     void submit() {
         if (running()) return;
         updateAccess();
-        Provider p = selected();
-        String name = modelName();
-        boolean write = edit.isSelected();
-        Path exe = binaries.get(p);
-        String prompt = task.getText().strip();
-        if (prompt.isEmpty()) { focusTask(); return; }
-        if (attach.isSelected()) {
-            String snippet = tabs.selectedText();
-            if (snippet.isEmpty()) { warn("Selecciona el fragmento que quieras compartir."); return; }
-            prompt += "\n\nSelección de " + tabs.focusedPath() + "\n" + snippet;
-        }
-        String problem = AgentClient.validate(p, name, prompt, write);
+        Draft draft = draft();
+        if (draft.prompt().isEmpty()) { focusTask(); return; }
+        String problem = problem(draft);
         if (!problem.isEmpty()) { warn(problem); return; }
-        if (write && tabs.hasDirty()) { warn("Guarda los cambios antes de permitir edición."); return; }
+        Provider p = draft.provider();
+        String name = draft.model();
+        Path exe = binaries.get(p);
         if (p != Provider.MRGREEN && exe == null) { chooseBinary(); exe = binaries.get(p); }
         if (p != Provider.MRGREEN && exe == null) return;
         JTextArea preview = area(14, false);
@@ -202,10 +357,10 @@ final class AgentPanel extends JPanel {
                 + (exe == null ? "\nSolo se enviará el texto de abajo."
                     : "\nEjecutable: " + exe + "\nCarpeta: " + root
                     + "\nUsa solo herramientas de confianza. La CLI es un proceso local con tus permisos."
-                    + (write ? "\nEdición autorizada en disco. Evita guardar o editar en paralelo hasta que termine." : "\nModo de consulta solicitado."))
+                    + (draft.edit() ? "\nEdición autorizada en disco. Evita guardar o editar en paralelo hasta que termine." : "\nModo de consulta solicitado."))
                 + (keyed ? "\nLa consulta puede generar cargos en tu cuenta de MrGreen." : "")
                 + (keyed && exe != null ? "\nEl proceso de Claude recibirá tu clave." : "")
-                + "\n\n" + prompt);
+                + "\n\n" + draft.prompt());
         preview.setCaretPosition(0);
         JPasswordField secret = new JPasswordField();
         Object[] fields = keyed ? new Object[]{new JScrollPane(preview), "Clave API de MrGreen para esta tarea", secret}
@@ -213,14 +368,14 @@ final class AgentPanel extends JPanel {
         try {
             if (JOptionPane.showConfirmDialog(this, fields, "Confirmar envío", JOptionPane.OK_CANCEL_OPTION,
                     JOptionPane.PLAIN_MESSAGE) == JOptionPane.OK_OPTION) {
-                start(p, name, prompt, write, keyed ? secret.getPassword() : null, exe);
+                start(draft, keyed ? secret.getPassword() : null, exe);
             }
         } finally {
             secret.setText("");
         }
     }
 
-    private void start(Provider p, String name, String prompt, boolean write, char[] key, Path exe) {
+    private void start(Draft draft, char[] key, Path exe) {
         AgentClient worker = new AgentClient();
         client = worker;
         send.setEnabled(false);
@@ -230,7 +385,7 @@ final class AgentPanel extends JPanel {
         new SwingWorker<String, Void>() {
             @Override protected String doInBackground() throws Exception {
                 try {
-                    return worker.run(p, name, prompt, write, key, root, exe);
+                    return worker.run(draft, key, root, exe);
                 } finally {
                     if (key != null) Arrays.fill(key, '\0');
                 }
@@ -251,7 +406,10 @@ final class AgentPanel extends JPanel {
                     state.setText("TAREA INTERRUMPIDA");
                     if (cause instanceof InterruptedException) answer.setText("Tarea detenida.");
                     else if (cause instanceof IllegalArgumentException || cause instanceof IOException) {
-                        answer.setText(cause.getMessage());
+                        // Even a local file error can quote a path that contains a credential.
+                        String detail = cause.getMessage();
+                        answer.setText(detail != null && AgentSafety.risk(detail).isEmpty()
+                                ? detail : "No se pudo completar la tarea. Se ocultó el detalle del error.");
                     } else answer.setText("Revisa el modelo, la conexión y los permisos de la herramienta.");
                 }
                 answer.setCaretPosition(0);

@@ -196,6 +196,8 @@ test "provider inference rejects ambiguous keys and distinguishes adapters" {
 // Validation is repeated after stashing the task. An edited model cannot
 // redirect an already confirmed connection or reuse its session credential.
 fn api_problem(a:Connection,model:str) -> str {
+    let guard = agent_problem(model,a.base,a.key)
+    if guard!="" {return guard}
     if a.preset==GREEN_PROFILE {
         let problem = green_problem(model,a.key)
         if !problem.is_empty() {return problem}
@@ -216,8 +218,8 @@ fn configure_link(mut s:State) needs {Mac} {
     if s.hub.lanes[4].job.running {link_status(s.hub.link,"Hay una consulta en curso.",true); return}
     let a = s.hub.link
     let id = get(a.picker,c"indexOfSelectedItem")
-    let token = field_value(a.key_field).trim()
-    let model = if id==GREEN_PROFILE {green_choice(a)} else {field_value(a.model_field).trim()}
+    let token = agent_field(a.key_field)
+    let model = if id==GREEN_PROFILE {green_choice(a)} else {agent_field(a.model_field)}
     let key_hint = guess_key(token)
     let choice = if id == 0 {key_hint} else {id}
     if choice == 0 || choice >= presets().len() {
@@ -226,7 +228,7 @@ fn configure_link(mut s:State) needs {Mac} {
     }
     let green = choice==GREEN_PROFILE
     let lite = green && model==GREEN_LITE
-    let url = if green {green_base(model)} else if choice < 5 {service_base(choice)} else {field_value(a.url_field).trim()}
+    let url = if green {green_base(model)} else if choice < 5 {service_base(choice)} else {agent_field(a.url_field)}
     let protocol = if choice == 2 || choice == 8 || lite {1u64} else {0u64}
     if token=="" && reuse_key(a,choice,url,model) {token=a.key.clone()}
     if (choice==5 || choice==6) && !http_problem(protocol,url,"local","").is_empty() {
@@ -375,4 +377,13 @@ test "MrGreen API requires a valid key for every paid alias and uses Chat Comple
         assert cfg.contains("Authorization: Bearer fixture") && !cfg.contains("x-api-key:")
         assert !cfg.contains("chat.mrgreen.sh")
     }
+}
+
+test "API connection checks protect session keys in confirmation text" {
+    let fixture = "private-fixture-value"
+    let sample = Connection{kind:1,base:"https://example.invalid/$fixture/messages",key:fixture.clone()}
+    let issue = api_problem(sample,"demo")
+    assert !issue.is_empty() && !issue.contains(fixture)
+    sample.base = "https://example.invalid/messages"
+    assert !api_problem(sample,fixture).is_empty()
 }

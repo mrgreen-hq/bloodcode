@@ -88,6 +88,9 @@ class PackageTests(unittest.TestCase):
         self.assertNotIn("BloodCode/.env", names)
         self.assertEqual(read("BloodCode/BloodCode.jar"), b"application")
         self.assertEqual(read("BloodCode/lib/demo.jar"), b"lib")
+        for skill in ("triage", "timeline", "remediation"):
+            guide = read("BloodCode/cyber/skills/mrgreen-cyber-" + skill + "/SKILL.md")
+            self.assertIn(("bloodcode_" + skill).encode(), guide)
         self.assertEqual(read("BloodCode/licenses/LICENSE"), b"app license")
         self.assertEqual(read("BloodCode/runtime/LICENSE"), b"GPL")
         notice = read("BloodCode/licenses/Liberica.txt").decode()
