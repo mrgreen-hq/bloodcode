@@ -5,9 +5,14 @@ cd "$(dirname "$0")/.."
 test "$(uname -s)-$(uname -m)" = Darwin-arm64
 version=$(cat VERSION)
 mkdir -p build/dist
+# Blood scans the package recursively. Keep the compiler's .blood migration
+# files outside the source tree, including on a fully clean machine.
+temp=$(mktemp -d /tmp/bloodcode.XXXXXX)
+trap 'rm -rf "$temp"' EXIT
 if [ -z "${BLOOD:-}" ]; then
-    tool=$(mktemp -d "$PWD/build/compiler.XXXXXX")
-    archive="$tool/blood.tar.gz"
+    tool="$temp/compiler"
+    mkdir "$tool"
+    archive="$temp/blood.tar.gz"
     curl -fLsS --retry 3 -o "$archive" \
         https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-macos-arm64.tar.gz
     echo "67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1  $archive" | shasum -a 256 -c -
@@ -19,7 +24,7 @@ export BLOOD BLOOD_OFFLINE=1
 "$BLOOD" test --release --engine native --guard
 ./build.sh
 out="$PWD/build/dist/BloodCode-$version-macos-arm64.zip"
-stage=$(mktemp -d "$PWD/build/package.XXXXXX")
+stage="$temp/package"
 mkdir -p "$stage/licenses/blood"
 cp LICENSE THIRD_PARTY_NOTICES.md "$stage/"
 for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do

@@ -46,7 +46,7 @@ scripts/macos.sh
 open build/BloodCode.app
 ```
 
-Para usar una instalación local, ejecuta `BLOOD=/ruta/a/blood scripts/macos.sh`. El [manual nativo](docs/macos.md#compilar-y-probar) detalla los comandos individuales.
+Para usar una instalación local, mantén el compilador fuera del repositorio. Blood recorre las carpetas del proyecto y puede interpretar sus propias migraciones como fuentes de la aplicación. Ejecuta `BLOOD=/ruta/a/blood scripts/macos.sh`. El [manual nativo](docs/macos.md#compilar-y-probar) detalla los comandos individuales.
 
 ## Criterios de revisión
 
