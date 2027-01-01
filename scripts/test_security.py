@@ -1,11 +1,10 @@
-"""Security harness tests without Java, GUI, packaged binaries or live services."""
+"""Security harness tests without a GUI, packaged binaries or live services."""
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -43,15 +42,43 @@ class SecurityTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
-        for name in (*security.POLICY_FILES, *security.BINARIES.values()):
-            path = self.root / name
-            path.parent.mkdir(exist_ok=True, parents=True)
-            path.write_bytes(b"1.2.3")
+        self.package = self.root / "Test extraction" / "BloodCode"
+        self.launcher = self.package / security.DESKTOP
+        self.build = self.root / "build/desktop" / security.DESKTOP
+        for name in (*security.POLICY_FILES, security.MACOS):
+            self.write(self.root / name)
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            self.write(self.root / name)
+            self.write(self.package / "licenses" / name)
+        for name in ("LICENSE", "THIRD-PARTY-NOTICES.md", "UNICODE-LICENSE.txt"):
+            self.write(self.package / "licenses/blood" / name)
+        for skill in ("triage", "timeline", "remediation"):
+            name = f"cyber/skills/mrgreen-cyber-{skill}/SKILL.md"
+            self.write(self.root / "desktop" / name)
+            self.write(self.package / name)
+        self.write(self.launcher)
+        self.write(self.build)
+        if os.name == "nt":
+            self.windows_runtime()
         self.mock(security.agent_supply, "check", return_value=None)
-        self.mock(security.agent_supply, "JARS", {})
-        self.mock(security.shutil, "which", return_value=sys.executable)
         self.exchange = security.exchange
-        self.child = self.mock(security, "exchange", return_value=transcript())
+        self.child = self.mock(security, "exchange", side_effect=self.response)
+
+    def windows_runtime(self):
+        runtime = {}
+        for name in ("tk86t.dll", "tcl86t.dll", "zlib1.dll", "lib/tcl8.6/init.tcl"):
+            self.write(self.package / name)
+            runtime[name] = hashlib.sha256(b"1.2.3").hexdigest()
+        self.mock(security.agent_supply, "TK_FILES", hashlib.sha256(security.encode(runtime)).hexdigest())
+
+    @staticmethod
+    def write(path):
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(b"1.2.3")
+
+    @staticmethod
+    def response(command, payload, cwd, env):
+        return {"--version": b"BloodCode 1.2.3\r\n", "--cyber-mcp": transcript(), "--smoke-test": b""}[command[1]]
 
     def mock(self, target, name, *args, **kwargs):
         patcher = patch.object(target, name, *args, **kwargs)
@@ -59,7 +86,7 @@ class SecurityTest(unittest.TestCase):
         return patcher.start()
 
     def evidence(self, profile):
-        run = security.run(profile, self.root)
+        run = security.run(profile, self.root, self.package)
         directory = self.root / "build/security" / run["id"]
         steps = (directory / "steps.jsonl").read_bytes()
         report = (directory / "run.json").read_bytes()
@@ -80,17 +107,29 @@ class SecurityTest(unittest.TestCase):
         self.child.assert_not_called()
 
     def test_only_expected_commands_and_environment(self):
-        with patch.dict(os.environ, {"JAVA_TOOL_OPTIONS": "do-not-log", "SECRET": "do-not-log"}):
+        private = dict.fromkeys(("TCL_LIBRARY", "TK_LIBRARY", "TCLLIBPATH", "LD_PRELOAD", "MRGREEN_API_KEY",
+                                 "HOME", "USERPROFILE", "SECRET", "PATH"), "do-not-log")
+        with patch.dict(os.environ, {**private, "DISPLAY": ":99", "XAUTHORITY": "gui-only"}):
             report, steps = self.evidence("all")
         self.assertEqual(report["status"], "PASSED")
         self.assertEqual([s["scope"] for s in steps], ["policy", "desktop", "macos"])
-        desktop, macos = self.child.call_args_list
-        self.assertEqual(desktop.args[0], [sys.executable, "-jar", str(self.root / "build/desktop/BloodCode.jar"),
-                                          "--cyber-mcp"])
+        self.assertEqual(steps[1]["sha256"], hashlib.sha256(b"1.2.3").hexdigest())
+        self.assertEqual(len(steps[1]["package_sha256"]), 64)
+        version, desktop, smoke, macos = self.child.call_args_list
+        self.assertEqual(version.args[:2], ([str(self.launcher), "--version"], b""))
+        self.assertEqual(desktop.args[0], [str(self.launcher), "--cyber-mcp"])
+        self.assertEqual(smoke.args[:2], ([str(self.launcher), "--smoke-test"], b""))
+        self.assertEqual(smoke.args[3]["DISPLAY"], ":99")
+        self.assertEqual(smoke.args[3]["XAUTHORITY"], "gui-only")
         self.assertEqual(macos.args[0], [str(self.root / "build/BloodCode.app/Contents/MacOS/BloodCode"), "--cyber-mcp"])
         for call in self.child.call_args_list:
-            self.assertNotIn("JAVA_TOOL_OPTIONS", call.args[3])
-            self.assertNotIn("SECRET", call.args[3])
+            self.assertNotIn("do-not-log", call.args[3].values())
+            self.assertEqual(call.args[2], call.args[3]["HOME"])
+            self.assertFalse(Path(call.args[2]).exists())
+            if call != smoke:
+                self.assertNotIn("DISPLAY", call.args[3])
+                self.assertNotIn("XAUTHORITY", call.args[3])
+        for call in (desktop, macos):
             frames = [json.loads(line) for line in call.args[1].splitlines()]
             self.assertNotIn("id", frames[2])
             self.assertEqual(frames[2]["method"], "notifications/initialized")
@@ -114,7 +153,7 @@ class SecurityTest(unittest.TestCase):
             self.assertFalse(launch.call_args.kwargs.get("shell"))
 
     def test_missing_artifact(self):
-        (self.root / security.BINARIES["desktop"]).unlink()
+        self.launcher.unlink()
         report, steps = self.evidence("desktop")
         self.assertEqual(report["status"], "MISSING")
         self.assertEqual(steps[-1]["status"], "MISSING")
@@ -129,6 +168,7 @@ class SecurityTest(unittest.TestCase):
 
     def test_invalid_responses_fail_closed(self):
         valid = transcript()
+        self.child.side_effect = None
         for response in [b"do-not-log", valid[:-5], valid + valid, valid.replace(b"-32002", b"-32003"),
                          valid.replace(b"1.2.3", b"1.2.4"), valid.replace(b"CASE-1", security.OMIT.encode()),
                          valid.replace(b"timeline", b"other"), valid.replace(b"Total 2", b"Total 3"),
@@ -144,12 +184,51 @@ class SecurityTest(unittest.TestCase):
         self.assertEqual(report["status"], "FAILED")
         self.assertEqual(steps[-1]["reason"], "timeout")
 
-        def change(*args, **kwargs):
-            (self.root / security.BINARIES["desktop"]).write_bytes(b"changed")
-            return transcript()
+        def change(command, *args):
+            if command[1] == "--smoke-test":
+                self.launcher.write_bytes(b"changed")
+            return self.response(command, *args)
 
         self.child.side_effect = change
         self.assertEqual(self.evidence("desktop")[0]["status"], "FAILED")
+        self.assertEqual(self.child.call_count, 4)
+
+    def test_launcher_and_smoke_must_succeed(self):
+        for bad in ([b"BloodCode 9.9.9\n"], [b"BloodCode 1.2.3\n", transcript(), b"do-not-log"],
+                    [b"BloodCode 1.2.3\n", transcript(), ValueError("do-not-log")]):
+            self.child.side_effect = bad
+            self.assertEqual(self.evidence("desktop")[0]["status"], "FAILED")
+
+    def test_reject_extra_files_and_wrong_build_before_launch(self):
+        for item in (self.launcher, self.build, self.package / "cyber/skills/mrgreen-cyber-triage/SKILL.md",
+                     self.package / "licenses/LICENSE", self.package / "other.dll"):
+            present = item.exists()
+            item.write_bytes(b"do-not-log")
+            self.assertEqual(self.evidence("desktop")[0]["status"], "FAILED")
+            self.child.assert_not_called()
+            if present:
+                self.write(item)
+            else:
+                item.unlink()
+
+    def test_windows_runtime_tree_must_match(self):
+        if os.name != "nt":
+            self.mock(security, "DESKTOP", "BloodCode.exe")
+            self.launcher.rename(self.package / security.DESKTOP)
+            self.build.rename(self.build.with_name(security.DESKTOP))
+            self.windows_runtime()
+        self.assertEqual(self.evidence("desktop")[0]["status"], "PASSED")
+        self.child.reset_mock()
+        (self.package / "lib/tcl8.6/init.tcl").write_bytes(b"do-not-log")
+        self.assertEqual(self.evidence("desktop")[0]["status"], "FAILED")
+        self.child.assert_not_called()
+
+    @unittest.skipUnless(os.name == "posix", "POSIX links")
+    def test_reject_launcher_link_even_with_matching_bytes(self):
+        self.launcher.unlink()
+        self.launcher.symlink_to(self.build)
+        self.assertEqual(self.evidence("desktop")[0]["status"], "FAILED")
+        self.child.assert_not_called()
 
     @unittest.skipUnless(os.name == "posix", "POSIX links")
     def test_reject_symlink_destinations(self):

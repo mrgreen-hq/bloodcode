@@ -8,8 +8,7 @@ import subprocess
 import tempfile
 
 REPO = "mrgreen-hq/bloodcode"
-SOURCE = "bellsoft-jdk21.0.13.1+5-src.tar.gz"
-SOURCE_SHA = "8c4d51dfd9e629330ff009f796f34a7e421d99af6d62e72817e316bc6cc0a687"
+PACKAGES = {"linux": "linux-x64.tar.gz", "macos": "macos-arm64.zip", "windows": "windows-x64.zip"}
 
 
 def require(ok, message):
@@ -49,9 +48,7 @@ def validate_jobs(jobs):
 
 
 def assets(folder, version):
-    names = [f"BloodCode-{version}-{suffix}" for suffix in
-             ("linux-x64.tar.gz", "macos-arm64.zip", "windows-x64.zip")] + [SOURCE]
-    files = [folder / name for name in names]
+    files = [folder / f"BloodCode-{version}-{suffix}" for suffix in PACKAGES.values()]
     require(set(folder.iterdir()) == set(files), "Unexpected release assets")
     lines = []
     for file in files:
@@ -60,18 +57,28 @@ def assets(folder, version):
         with file.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
-        if file.name == SOURCE:
-            require(digest.hexdigest() == SOURCE_SHA, "Wrong runtime sources")
         lines.append(f"{digest.hexdigest()}  {file.name}\n")
     sums = folder / "SHA256SUMS"
-    sums.write_text("".join(lines), encoding="ascii")
+    sums.write_bytes("".join(lines).encode("ascii"))
     return [*files, sums]
+
+
+def download_assets(run, folder, version):
+    # Keep each CI artifact separate until it has exactly its intended package.
+    for name, suffix in PACKAGES.items():
+        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+            command("gh", "run", "download", str(run), "--repo", REPO, "--name", name, "--dir", tmp)
+            package = Path(tmp) / f"BloodCode-{version}-{suffix}"
+            require(list(Path(tmp).iterdir()) == [package] and package.is_file() and not package.is_symlink(),
+                    f"Unexpected {name} artifact")
+            package.rename(folder / package.name)
+    return assets(folder, version)
 
 
 def main():
     version = Path("VERSION").read_text().strip()
     tag = "v" + version
-    require(re.fullmatch(r"\d+\.\d+\.\d+", version) and os.environ["GITHUB_REF"] == "refs/tags/" + tag,
+    require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) and os.environ["GITHUB_REF"] == "refs/tags/" + tag,
             "Tag must match VERSION")
     commit, base, head = command("git", "rev-list", "--parents", "-1", "HEAD").split()
     require(commit == command("git", "rev-parse", tag + "^{commit}")
@@ -85,9 +92,7 @@ def main():
     require(data["total_count"] == 3, "Unexpected job count")
     validate_jobs(data["jobs"])
     with tempfile.TemporaryDirectory() as tmp:
-        for name in ("linux", "macos", "windows"):
-            command("gh", "run", "download", str(run), "--repo", REPO, "--name", name, "--dir", tmp)
-        files = assets(Path(tmp), version)
+        files = download_assets(run, Path(tmp), version)
         subprocess.run(["gh", "release", "create", tag, "--repo", REPO, "--verify-tag", "--prerelease",
                         "--title", f"BloodCode {version} · Versión preliminar",
                         "--notes-file", f"docs/releases/{version}.md", *files], check=True)

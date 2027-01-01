@@ -16,26 +16,49 @@ Ejecuta los comandos desde la raíz del repositorio con Python 3.9 o posterior. 
 ```sh
 python3 scripts/check.py
 python3 -B -m unittest discover -s scripts
-python3 -B -m unittest discover -s desktop/packaging
+python3 -B -m unittest discover -s desktop
 git diff --check
 ```
 
 ### Windows y Linux
 
-Se necesita un JDK 21 con `java`, `jar` y `javac` en la ruta. La primera compilación descarga cuatro JAR desde Maven Central y verifica sus SHA-256. Con la caché de `build/deps` preparada puedes añadir `--offline`. El script regenera los directorios de salida en `build/`.
+Las compilaciones usan Blood 0.0.28 y Clang 16 o posterior. [toolchain.py](desktop/toolchain.py) descarga y verifica el compilador para tu plataforma y los recursos de Tcl/Tk 8.6.15 para Windows. Necesita `curl` y `tar`. Usa una ruta nueva fuera del repositorio. Después, [build.py](desktop/build.py) trabaja sin conexión.
+
+#### Linux x64
+
+En Ubuntu 24.04 instala las herramientas y ejecuta las pruebas. Si usas otra distribución, ajusta los nombres de los paquetes.
 
 ```sh
-python3 desktop/build.py --test
-java -jar build/desktop/BloodCode.jar
+sudo apt install clang-18 lld-18 tk8.6 xvfb xauth fonts-dejavu-core curl
+tools="$(mktemp -d)/native"
+python3 -B desktop/toolchain.py --output "$tools"
+export BLOOD="$tools/compiler/blood" BLOOD_CC=clang-18
+python3 -B desktop/build.py --test
+xvfb-run -a wish8.6 desktop/tests/editor.tcl
+xvfb-run -a wish8.6 desktop/tests/agents.tcl
+python3 -B desktop/package.py --version "$(cat VERSION)" --compiler-dir "$tools/compiler"
+tar -xzf "build/dist/BloodCode-$(cat VERSION)-linux-x64.tar.gz" -C "$tools"
+xvfb-run -a python3 -B scripts/security.py --profile desktop --package "$tools/BloodCode"
 ```
 
-Las pruebas abren una ventana temporal. En Linux sin escritorio usa `xvfb-run -a python3 desktop/build.py --test`. Para construir los dos paquetes en Ubuntu instala `gcc-mingw-w64-x86-64-posix` y `binutils-mingw-w64-x86-64`. En macOS puedes definir `ZIG` con la ruta de Zig 0.15.2. La primera ejecución descarga los dos runtimes y sus fuentes desde BellSoft y verifica las sumas fijadas en [package.py](desktop/package.py).
+#### Windows x64
 
-```sh
-python3 desktop/package.py --version "$(cat VERSION)" --output build/dist
+Instala LLVM con `clang.exe` y `lld-link.exe`, las herramientas de Visual Studio para C++ y el SDK de Windows. En una consola de desarrollo x64 con PowerShell 7 y Python en la ruta, ejecuta los comandos desde el repositorio.
+
+```powershell
+$tools = Join-Path $env:TEMP ("bloodcode-" + [guid]::NewGuid())
+$env:PYTHONUTF8 = "1"
+python -B desktop/toolchain.py --output $tools
+$env:BLOOD = "$tools\compiler\bin\blood.exe"
+$env:BLOOD_CC = (Get-Command clang.exe).Source
+python -B desktop/build.py --test
+$version = (Get-Content VERSION -Raw).Trim()
+python -B desktop/package.py --version $version --compiler-dir "$tools\compiler" --tk-dir "$tools\tk"
+Expand-Archive "build/dist/BloodCode-$version-windows-x64.zip" "$tools\Editor test"
+python -B scripts/security.py --profile desktop --package "$tools\Editor test\BloodCode"
 ```
 
-Comprueba los paquetes en una carpeta nueva con espacios en su nombre. Abre un proyecto, guarda una copia, edita externamente un archivo abierto y comprueba el aviso al guardar. Los dos lanzadores aceptan `--smoke-test` para abrir la interfaz y un archivo temporal sin iniciar agentes.
+Los dos paquetes aceptan `--smoke-test` para abrir la interfaz, probar la edición con texto Unicode, abrir Cyber y salir. Prueba también crear un archivo, guardar una copia y detectar una edición externa al guardar. En Windows ejecuta la aplicación extraída con sus bibliotecas. Consulta la [guía de instalación](docs/desktop.md).
 
 ### macOS
 

@@ -1,14 +1,128 @@
 # Componentes de terceros
 
-La [licencia de BloodCode](LICENSE) se aplica al trabajo propio. Los paquetes mantienen las licencias de las dependencias sin modificarlas.
+La [licencia de BloodCode](LICENSE) se aplica al trabajo propio. Cada dependencia conserva sus términos originales.
 
-| Componente | Versión | Términos incluidos |
+| Componente | Versión | Distribución |
 | --- | --- | --- |
-| [Blood](https://blood-lang.org/) · macOS | 0.0.28 | MIT, copyright 2026 Anomaly. Ver `licenses/blood/`, incluidos los avisos del runtime y de Unicode |
-| [FlatLaf](https://www.formdev.com/flatlaf/) | 3.6.2 | Apache 2.0, FormDev Software GmbH |
-| [RSyntaxTextArea](https://github.com/bobbylight/RSyntaxTextArea) | 3.6.0 | BSD de tres cláusulas, Robert Futrell |
-| [Gson](https://github.com/google/gson) | 2.13.2 | Apache 2.0, Google |
-| [Error Prone Annotations](https://errorprone.info/) | 2.41.0 | Apache 2.0, Google |
-| [Liberica JRE](https://bell-sw.com/pages/downloads/) · Windows y Linux | 21.0.13.1+5 | OpenJDK, GPLv2 con excepción de Classpath donde corresponda y avisos de otros componentes incluidos en `runtime/legal/` |
+| [Blood](https://blood-lang.org/) | 0.0.28 | macOS, Linux y Windows. Licencia MIT, copyright 2026 Anomaly. Cada paquete incluye `licenses/blood/LICENSE`, `THIRD-PARTY-NOTICES.md` y `UNICODE-LICENSE.txt` en esa misma carpeta. |
+| [Tcl](https://github.com/tcltk/tcl/blob/core-8-6-15/license.terms) y [Tk](https://github.com/tcltk/tk/blob/core-8-6-15/license.terms) | 8.6.15 | Windows incluye `tcl86t.dll`, `tk86t.dll`, las bibliotecas de scripts y los recursos de idioma. Linux usa Tcl/Tk 8.6 del sistema. |
+| [zlib](https://github.com/madler/zlib/blob/v1.3.1/LICENSE) | 1.3.1 | Windows incluye `zlib1.dll` para Tcl/Tk. |
 
-Windows y Linux incluyen `licenses/Apache-2.0.txt`, `licenses/RSyntaxTextArea.txt` y los JAR originales. En la [misma entrega](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.6.1) se ofrece el código del runtime en `bellsoft-jdk21.0.13.1+5-src.tar.gz`. Las CLI opcionales y los servicios externos tienen sus propios términos y se instalan o contratan por separado.
+Los archivos de Tcl, Tk y zlib para Windows proceden de `tcltk.msi` de la distribución oficial de Python para Windows. Las herramientas opcionales y los servicios externos tienen sus propios términos.
+
+## Tcl 8.6.15
+
+```text
+This software is copyrighted by the Regents of the University of
+California, Sun Microsystems, Inc., Scriptics Corporation, ActiveState
+Corporation and other parties.  The following terms apply to all files
+associated with the software unless explicitly disclaimed in
+individual files.
+
+The authors hereby grant permission to use, copy, modify, distribute,
+and license this software and its documentation for any purpose, provided
+that existing copyright notices are retained in all copies and that this
+notice is included verbatim in any distributions. No written agreement,
+license, or royalty fee is required for any of the authorized uses.
+Modifications to this software may be copyrighted by their authors
+and need not follow the licensing terms described here, provided that
+the new terms are clearly indicated on the first page of each file where
+they apply.
+
+IN NO EVENT SHALL THE AUTHORS OR DISTRIBUTORS BE LIABLE TO ANY PARTY
+FOR DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES
+ARISING OUT OF THE USE OF THIS SOFTWARE, ITS DOCUMENTATION, OR ANY
+DERIVATIVES THEREOF, EVEN IF THE AUTHORS HAVE BEEN ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+THE AUTHORS AND DISTRIBUTORS SPECIFICALLY DISCLAIM ANY WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.  THIS SOFTWARE
+IS PROVIDED ON AN "AS IS" BASIS, AND THE AUTHORS AND DISTRIBUTORS HAVE
+NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR
+MODIFICATIONS.
+
+GOVERNMENT USE: If you are acquiring this software on behalf of the
+U.S. government, the Government shall have only "Restricted Rights"
+in the software and related documentation as defined in the Federal
+Acquisition Regulations (FARs) in Clause 52.227.19 (c) (2).  If you
+are acquiring the software on behalf of the Department of Defense, the
+software shall be classified as "Commercial Computer Software" and the
+Government shall have only "Restricted Rights" as defined in Clause
+252.227-7014 (b) (3) of DFARs.  Notwithstanding the foregoing, the
+authors grant the U.S. Government and others acting in its behalf
+permission to use and distribute the software in accordance with the
+terms specified in this license.
+```
+
+## Tk 8.6.15
+
+```text
+This software is copyrighted by the Regents of the University of
+California, Sun Microsystems, Inc., Scriptics Corporation, ActiveState
+Corporation, Apple Inc. and other parties.  The following terms apply to
+all files associated with the software unless explicitly disclaimed in
+individual files.
+
+The authors hereby grant permission to use, copy, modify, distribute,
+and license this software and its documentation for any purpose, provided
+that existing copyright notices are retained in all copies and that this
+notice is included verbatim in any distributions. No written agreement,
+license, or royalty fee is required for any of the authorized uses.
+Modifications to this software may be copyrighted by their authors
+and need not follow the licensing terms described here, provided that
+the new terms are clearly indicated on the first page of each file where
+they apply.
+
+IN NO EVENT SHALL THE AUTHORS OR DISTRIBUTORS BE LIABLE TO ANY PARTY
+FOR DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES
+ARISING OUT OF THE USE OF THIS SOFTWARE, ITS DOCUMENTATION, OR ANY
+DERIVATIVES THEREOF, EVEN IF THE AUTHORS HAVE BEEN ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+
+THE AUTHORS AND DISTRIBUTORS SPECIFICALLY DISCLAIM ANY WARRANTIES,
+INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT.  THIS SOFTWARE
+IS PROVIDED ON AN "AS IS" BASIS, AND THE AUTHORS AND DISTRIBUTORS HAVE
+NO OBLIGATION TO PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR
+MODIFICATIONS.
+
+GOVERNMENT USE: If you are acquiring this software on behalf of the
+U.S. government, the Government shall have only "Restricted Rights"
+in the software and related documentation as defined in the Federal
+Acquisition Regulations (FARs) in Clause 52.227.19 (c) (2).  If you
+are acquiring the software on behalf of the Department of Defense, the
+software shall be classified as "Commercial Computer Software" and the
+Government shall have only "Restricted Rights" as defined in Clause
+252.227-7013 (b) (3) of DFARs.  Notwithstanding the foregoing, the
+authors grant the U.S. Government and others acting in its behalf
+permission to use and distribute the software in accordance with the
+terms specified in this license.
+```
+
+## zlib 1.3.1
+
+```text
+Copyright notice:
+
+ (C) 1995-2024 Jean-loup Gailly and Mark Adler
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+
+  Jean-loup Gailly        Mark Adler
+  jloup@gzip.org          madler@alumni.caltech.edu
+```

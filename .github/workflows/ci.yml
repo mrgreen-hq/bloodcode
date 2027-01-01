@@ -34,32 +34,73 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Prepare JDK and packaging tools
+      - name: Prepare Linux toolchain
         run: |
-          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64-posix xvfb xauth fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends clang-18 lld-18 tk8.6 xvfb xauth fonts-dejavu-core
+          python3 -B desktop/toolchain.py --output "$RUNNER_TEMP/native"
+          echo "BLOOD=$RUNNER_TEMP/native/compiler/blood" >> "$GITHUB_ENV"
+          echo "BLOOD_CC=clang-18" >> "$GITHUB_ENV"
       - name: Verify desktop and release checks
         run: |
-          python3 scripts/check.py
+          python3 -B scripts/check.py
           python3 -B -m unittest discover -s scripts
-          python3 -B -m unittest discover -s desktop/packaging
-          xvfb-run -a python3 desktop/build.py --test
+          python3 -B -m unittest discover -s desktop
+          xvfb-run -a wish8.6 desktop/tests/editor.tcl
+          xvfb-run -a wish8.6 desktop/tests/agents.tcl
+      - name: Build and test native Linux
+        run: python3 -B desktop/build.py --test
       - name: Package and launch Linux
         run: |
           version=$(cat VERSION)
-          python3 desktop/package.py --version "$version" --output build/dist
+          python3 -B desktop/package.py --version "$version" --output build/dist --compiler-dir "$RUNNER_TEMP/native/compiler"
           tar -xzf "build/dist/BloodCode-$version-linux-x64.tar.gz" -C "$RUNNER_TEMP"
-          test "$("$RUNNER_TEMP/BloodCode/bloodcode" --version)" = "BloodCode $version"
-          xvfb-run -a "$RUNNER_TEMP/BloodCode/bloodcode" --smoke-test
-      - name: Store Linux and runtime source
+          xvfb-run -a python3 -B scripts/security.py --profile desktop --package "$RUNNER_TEMP/BloodCode"
+      - name: Store Linux
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: linux
-          path: build/dist/*.tar.gz
+          path: build/dist/*-linux-x64.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
+
+  windows:
+    if: github.event.pull_request.draft == false
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare Windows toolchain
+        shell: pwsh
+        run: |
+          python -B desktop/toolchain.py --output "$env:RUNNER_TEMP\native"
+          if ($LASTEXITCODE -ne 0) { throw "Toolchain preparation failed" }
+          "BLOOD=$env:RUNNER_TEMP\native\compiler\bin\blood.exe" >> $env:GITHUB_ENV
+      - name: Build and test native Windows
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw "Visual C++ build tools not found" }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:BLOOD_CC = (Get-Command clang.exe).Source
+          python -B desktop/build.py --test
+      - name: Package and launch Windows
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $tools = "$env:RUNNER_TEMP\native"
+          python -B desktop/package.py --version $version --output build/dist --compiler-dir "$tools\compiler" --tk-dir "$tools\tk"
+          if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
+          $dir = Join-Path $env:RUNNER_TEMP 'Editor test'
+          Expand-Archive -LiteralPath "build/dist/BloodCode-$version-windows-x64.zip" -DestinationPath $dir
+          python -B scripts/security.py --profile desktop --package "$dir\BloodCode"
       - name: Store Windows
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
@@ -68,25 +109,6 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 7
-
-  windows:
-    if: github.event.pull_request.draft == false
-    needs: desktop
-    runs-on: windows-2025
-    timeout-minutes: 8
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        with:
-          name: windows
-      - name: Launch Windows package
-        shell: pwsh
-        run: |
-          $zip = Get-Item 'BloodCode-*-windows-x64.zip'
-          $dir = Join-Path $env:RUNNER_TEMP 'Editor test'
-          Expand-Archive -LiteralPath $zip.FullName -DestinationPath $dir
-          $exe = Join-Path $dir 'BloodCode\BloodCode.exe'
-          $proc = Start-Process -FilePath $exe -ArgumentList '--smoke-test' -Wait -PassThru
-          if ($proc.ExitCode -ne 0) { throw "Windows launcher exited with $($proc.ExitCode)" }
 
   macos:
     if: github.event.pull_request.draft == false

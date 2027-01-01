@@ -4,7 +4,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import release
+if __package__:
+    from . import release
+else:
+    import release
+
+
+PACKAGES = {
+    "linux": "BloodCode-1.0.0-linux-x64.tar.gz",
+    "macos": "BloodCode-1.0.0-macos-arm64.zip",
+    "windows": "BloodCode-1.0.0-windows-x64.zip",
+}
 
 
 class ReleaseTest(unittest.TestCase):
@@ -33,15 +43,46 @@ class ReleaseTest(unittest.TestCase):
         self.assertRaises(ValueError, release.validate_jobs, jobs)
 
     def test_files_and_checksums(self):
+        def download(*args):
+            self.assertEqual(args[:7], ("gh", "run", "download", "33", "--repo", release.REPO, "--name"))
+            name = args[7]
+            self.assertEqual(args[8], "--dir")
+            (Path(args[9]) / PACKAGES[name]).write_bytes(name.encode())
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(release, "command", download):
+            folder = Path(temp)
+            files = release.download_assets(33, folder, "1.0.0")
+            self.assertEqual([file.name for file in files], [*PACKAGES.values(), "SHA256SUMS"])
+            self.assertCountEqual(folder.iterdir(), files)
+            expected = "".join(f"{hashlib.sha256(name.encode()).hexdigest()}  {file}\n"
+                               for name, file in PACKAGES.items())
+            self.assertEqual(files[-1].read_bytes(), expected.encode())
+            self.assertRaises(ValueError, release.assets, folder, "1.0.0")
+
+    def test_incomplete_or_extra_assets(self):
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            for suffix in ("linux-x64.tar.gz", "macos-arm64.zip", "windows-x64.zip"):
-                (folder / f"BloodCode-1.0.0-{suffix}").write_bytes(b"fixture")
+            for file in PACKAGES.values():
+                (folder / file).write_bytes(b"fixture")
+            windows = folder / PACKAGES["windows"]
+            windows.unlink()
             self.assertRaises(ValueError, release.assets, folder, "1.0.0")
-            (folder / release.SOURCE).write_bytes(b"fixture")
+            windows.touch()
             self.assertRaises(ValueError, release.assets, folder, "1.0.0")
-            digest = hashlib.sha256(b"fixture").hexdigest()
-            with patch.object(release, "SOURCE_SHA", digest):
-                files = release.assets(folder, "1.0.0")
-                self.assertEqual(files[-1].read_text().count(digest), 4)
+            windows.write_bytes(b"fixture")
+            for extra in ("runtime-src.tar.gz", "BloodCode-dev.zip", "SHA256SUMS"):
+                (folder / extra).write_bytes(b"unexpected")
                 self.assertRaises(ValueError, release.assets, folder, "1.0.0")
+                (folder / extra).unlink()
+            self.assertFalse((folder / "SHA256SUMS").exists())
+
+    def test_artifact_cannot_supply_another_platform(self):
+        def download(*args):
+            destination = Path(args[-1])
+            (destination / PACKAGES["linux"]).write_bytes(b"fixture")
+            (destination / PACKAGES["macos"]).write_bytes(b"fixture")
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(release, "command", download):
+            with self.assertRaisesRegex(ValueError, "Unexpected linux artifact"):
+                release.download_assets(1, Path(temp), "1.0.0")
+            self.assertFalse(list(Path(temp).iterdir()))

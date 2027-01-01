@@ -1,5 +1,11 @@
 # Historial de BloodCode
 
+## [0.7.0](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.7.0) · Preliminar · 2027-01-01 UTC
+
+- Migración de Windows y Linux de Java a Blood con una vista Tcl/Tk 8.6. Se conservan AppKit en macOS y el contrato de agentes y MCP en los tres sistemas.
+- Explorador con índice de nombres y filas visibles, paneles ajustables, pestañas, búsqueda, reemplazo y resaltado por zona visible. Los agentes trabajan en segundo plano.
+- Compilaciones independientes por sistema con validación del paquete extraído en Windows y Linux. El servidor MCP arranca desde el nuevo ejecutable. [Instalación y migración](docs/releases/0.7.0.md).
+
 ## [0.6.1](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.6.1) · Preliminar · 2027-01-01 UTC
 
 - [MrGreen Cyber](docs/security-harness.md) en el editor de las tres plataformas. Triaje, cronología y remediación con un borrador de solo texto y recuentos locales de Wazuh, Elastic Security y Microsoft Sentinel.

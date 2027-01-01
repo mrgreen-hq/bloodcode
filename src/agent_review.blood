@@ -147,23 +147,3 @@ test "unsafe or incomplete CLI output cannot become a successful handoff" {
         assert job.status!=0 && job.output.is_empty() && !job.error.contains("synthetic")
     }
 }
-
-test "shared agent corpus matches native decisions" {
-    provide {std.sys.Host} {
-        let corpus = std.sys.Fs.read_text("desktop/test/fixtures/agent-safety.tsv")?
-        let count = 0u64
-        for line in corpus.lines() {
-            if line.is_empty() {continue}
-            let fields=line.split("\t")
-            assert fields.len()==3
-            let sample=fields[2].replace("<PEM>", "-----BEGIN").replace("<NL>","\n").replace("<RLO>","\u{202E}").replace("<NULL>","\0")
-            assert fields[0]=="path" || fields[0]=="text"
-            let actual = if fields[0]=="text" {agent_risk(sample)}
-                         else if sensitive_attachment(sample) {"sensitive"} else {""}
-            let expected=if fields[1]=="allow" {""} else {fields[1].clone()}
-            assert actual==expected
-            count+=1
-        }
-        assert count==34
-    }
-}
