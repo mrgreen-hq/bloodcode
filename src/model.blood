@@ -12,8 +12,8 @@ struct State {
     ui: Shell, root: str = "", paths: Vec<str> = [], expanded: Set<str> = Set.new<str>(),
     docs: Vec<Doc> = [], active: u64 = 0, offsets: Vec<u64> = [0u64], serial: u64 = 0,
     mode: u64 = 13, rows: Vec<Row> = [], query: str = "", side_on: bool = true,
-    zoom: f64 = 14.0, running: bool = true, pick_row: u64 = 0, page: u64 = 0,
-    last_pos: u64 = 0, needle: str = "",
+    zoom: f64 = 14.0, running: bool = true, pick_row: u64 = 0, show_pick: bool = false,
+    last_pos: u64 = 0, last_selection: u64 = 0, gutter_line: u64 = 0, gutter_count: u64 = 0, needle: str = "",
     pinned: u64 = 0, closed_paths: Vec<str> = []
 }
 fn dirty(doc: Doc) -> bool { doc.text != doc.base }
@@ -57,13 +57,51 @@ test "el pico de una señal" {
 // ⌥⌘P   Fijar pestaña       ⌥⌘T   Agrupar proyectos
 "#
 }
+// A selection ending just after a newline does not include the next line.
+priv fn selection_label(offsets: Vec<u64>, cur: Span, first: u64) -> str {
+    if cur.size == 0 {
+        return if offsets.len() == 1 {"1 línea"} else {"${offsets.len()} líneas"}
+    }
+    let n = line_at(offsets,cur.start+cur.size-1)-first+1
+    if n == 1 {"1 línea seleccionada"} else {"$n líneas seleccionadas"}
+}
+test "status counts selected lines in AppKit units at a fixed anchor" {
+    let offsets = starts("🩸\r\nβ\n")
+    assert selection_label(starts(""),Span{start:0,size:0},1) == "1 línea"
+    assert selection_label(offsets,Span{start:0,size:0},1) == "3 líneas"
+    assert selection_label(offsets,Span{start:0,size:4},1) == "1 línea seleccionada"
+    assert selection_label(offsets,Span{start:0,size:5},1) == "2 líneas seleccionadas"
+    assert selection_label(offsets,Span{start:4,size:2},2) == "1 línea seleccionada"
+}
+priv fn update_gutter(mut s: State) needs { Mac } {
+    // Reuse the number column across tabs, including two large buffers.
+    let count = if s.offsets.len() <= GUTTER_LIMIT {s.offsets.len()} else {0}
+    if count == s.gutter_count {return}
+    // The two scroll views share a vertical offset. A noncontiguous text
+    // layout estimates that offset on long jumps, while the ruler uses exact
+    // heights. Keep lazy layout for large files without a ruler.
+    if count == 0 || s.gutter_count == 0 {
+        set(s.ui.c.layout,c"setAllowsNonContiguousLayout:",if count == 0 {1} else {0})
+    }
+    highlight_number(s.ui.c,s.gutter_line,0)
+    s.gutter_line = 0
+    s.gutter_count = count
+    numbers(s.ui.c,count)
+}
 fn status(mut s: State, force: bool) needs { Mac } {
     let u = s.ui
     let cur = cursor(u.c)
-    if !force && cur.start == s.last_pos { return }
+    if !force && cur.start == s.last_pos && cur.size == s.last_selection { return }
+    s.last_selection = cur.size
     s.last_pos = cur.start
     let d = s.docs[s.active]
     let line = line_at(s.offsets, cur.start)
+    if s.gutter_count != 0 {
+        highlight_number(u.c,s.gutter_line,line)
+        s.gutter_line = line
+    }
+    set(u.selection,c"setStringValue:",ns(selection_label(s.offsets,cur,line)))
+    set(u.selection,c"setTextColor:",color(if cur.size > 0 {MINT} else {FAINT}))
     let col = cur.start - s.offsets[line-1] + 1
     let fmt = if d.eol == "\r\n" { "CRLF" } else { "LF" }
     let enc = if d.bom { "UTF-8 BOM" } else { "UTF-8" }
@@ -89,7 +127,7 @@ fn display_doc(mut s: State) needs { Mac } {
     set(u.c.view,c"setFont:",font(s.zoom,0.0,true))
     set(u.c.view,c"setTextColor:",color(TEXT))
     s.offsets = starts(d.text)
-    numbers(u.c,s.offsets.len())
+    update_gutter(mut s)
     reink(u.c,d.text,d.name)
     jump(u.c,d.start,d.selection)
     if d.has_viewport {
@@ -221,9 +259,8 @@ fn changed(mut s: State) needs { Mac } {
     let old = std.mem.replace(mut s.docs[i].text,move value)
     let now = s.docs[i].text.clone()
     record(mut s.docs[i].hist,old,now)
-    let n = s.offsets.len()
     s.offsets = starts(now)
-    if n != s.offsets.len() {numbers(u.c,s.offsets.len())}
+    update_gutter(mut s)
     reink(u.c,now,s.docs[i].name)
     if was != dirty(s.docs[i]) { tabs(s) }
     status(mut s,true)

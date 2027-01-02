@@ -8,21 +8,21 @@ namespace eval ::cyberUI {
 }
 
 proc ::cyberUI::panel {w title owner} {
-    toplevel $w -bg #17191f -padx 22 -pady 18
+    toplevel $w -bg #161b25 -padx 22 -pady 18
     wm withdraw $w
     wm title $w $title
     wm transient $w $owner
     grid columnconfigure $w 0 -weight 1
-    frame $w.header -bg #17191f
-    canvas $w.header.shield -bg #17191f -bd 0 -highlightthickness 0 -width 26 -height 27
+    frame $w.header -bg #161b25
+    canvas $w.header.shield -bg #161b25 -bd 0 -highlightthickness 0 -width 26 -height 27
     $w.header.shield create line 13 2 23 5 22 14 18 21 13 25 8 21 4 14 3 5 13 2 \
         -width 2 -fill #6cdbb1 -joinstyle round
     $w.header.shield create line 8 13 12 17 18 9 -fill #6cdbb1 -width 2 -capstyle round
-    label $w.header.title -text $title -font bcBold -fg #e7eaf0 -bg #17191f
+    label $w.header.title -text $title -font bcBold -fg #e7edf6 -bg #161b25
     pack $w.header.shield -side left -padx {0 9}
     pack $w.header.title -side left
     grid $w.header -row 0 -column 0 -sticky ew
-    frame $w.footer -bg #17191f
+    frame $w.footer -bg #161b25
     bind $w <Escape> [list destroy $w]
 }
 
@@ -41,13 +41,13 @@ proc ::cyberUI::present {w owner first} {
 }
 
 proc ::cyberUI::note {w text} {
-    label $w -text $text -font bcSmall -bg #17191f -fg #a9b1c2 -anchor w \
+    label $w -text $text -font bcSmall -bg #161b25 -fg #a9b1c2 -anchor w \
         -justify left -wraplength 520 -padx 0 -pady 0
 }
 
 proc ::cyberUI::textBox {w rows font} {
-    frame $w -bg #111318 -highlightthickness 1 -highlightbackground #2a2e38
-    text $w.text -bg #111318 -fg #e7eaf0 -selectbackground #34435b -selectforeground white \
+    frame $w -bg #10141c -highlightthickness 1 -highlightbackground #2e3748
+    text $w.text -bg #10141c -fg #e7edf6 -selectbackground #354d68 -selectforeground white \
         -font $font -bd 0 -highlightthickness 0 -padx 11 -pady 10 -width 1 -height $rows \
         -wrap word -state disabled -exportselection 0 -yscrollcommand [list $w.bar set]
     ttk::scrollbar $w.bar -orient vertical -command [list $w.text yview]
@@ -73,7 +73,7 @@ proc ::cyberUI::changed {args} {
     if {$ready ne {}} {::cyberUI::show .cyber.box.text ""}
     set ready {}
     .cyber.footer.use configure -state disabled
-    .cyber.status configure -text "Revisa la vista previa antes de usar el borrador." -fg #939daf
+    .cyber.status configure -text "Revisa la vista previa antes de usar el borrador." -fg #9daec4
 }
 
 proc ::cyberUI::request {} {
@@ -115,7 +115,7 @@ proc cyberDialog {} {
     grid .cyber.intro -row 1 -column 0 -sticky ew -pady {10 16}
 
     set f .cyber.fields
-    frame $f -bg #17191f
+    frame $f -bg #161b25
     foreach {title name col} {{Tarea defensiva} skill 0 Plataforma platform 1 {Caso opcional} case 2} {
         ::cyberUI::note $f.$name$col $title
         grid $f.$name$col -row 0 -column $col -sticky ew -pady {0 5}
@@ -128,8 +128,8 @@ proc cyberDialog {} {
     $f.platform current 0
     bind $f.skill <<ComboboxSelected>> {set ::skill [lindex $::cyberUI::skills [%W current]]}
     bind $f.platform <<ComboboxSelected>> {set ::platform [lindex $::cyberUI::platforms [%W current]]}
-    ttk::style configure Cyber.TEntry -fieldbackground #111318 -foreground #e7eaf0 \
-        -insertcolor #e7eaf0 -padding 5
+    ttk::style configure Cyber.TEntry -fieldbackground #10141c -foreground #e7edf6 \
+        -insertcolor #e7edf6 -padding 5
     ttk::style map Cyber.TEntry -bordercolor {focus #6cdbb1}
     ttk::entry $f.case -textvariable ::caseId -font bcUI -width 1 -style Cyber.TEntry
     grid $f.skill -row 1 -column 0 -sticky ew -padx {0 10}

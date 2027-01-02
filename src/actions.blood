@@ -26,6 +26,8 @@ fn find_next(s: State, back: bool) needs { Mac } {
 fn choose_row(mut s: State, i: u64) -> u64 needs { Mac, std.sys.Fs } {
     if i >= s.rows.len() {return 0}
     let r = s.rows[i].clone()
+    s.pick_row = i
+    if s.show_pick {focus_row(s)}
     match r.action {
         40 => {
             if s.expanded.contains(r.path) {let _ = s.expanded.remove(r.path)}
@@ -41,7 +43,7 @@ fn choose_row(mut s: State, i: u64) -> u64 needs { Mac, std.sys.Fs } {
             }
         },
         42 => {return_to_code(mut s);line_jump(s,r.line)},
-        44 => {s.pick_row = i; view_change(mut s,r.line)},
+        44 => view_change(mut s,r.line),
         43 => {
             return_to_code(mut s)
             jump(s.ui.c,r.line,get(ns(s.query),c"length"))
@@ -112,6 +114,8 @@ fn dispatch(mut s: State, raw: u64) needs { Mac, std.sys.Fs } {
             let f = font(s.zoom,0.0,true)
             set(u.c.view,c"setFont:",f)
             set(u.c.gutter,c"setFont:",f)
+            resize_gutter(u.c,s.zoom)
+            highlight_number(u.c,0,s.gutter_line)
             reink(u.c,s.docs[s.active].text,s.docs[s.active].name)
             return
         },
@@ -152,10 +156,9 @@ fn dispatch(mut s: State, raw: u64) needs { Mac, std.sys.Fs } {
             find_next(s,false)
         },
         33 | 34 => {
-            if tag == 33 && s.page > 0 {s.page -= 1}
-            if tag == 34 && (s.page+1)*PAGE_SIZE < s.rows.len() {s.page += 1}
-            s.pick_row = s.page*PAGE_SIZE
+            page_pick(mut s.pick_row,mut s.show_pick,s.rows.len(),tag == 34)
             draw_rows(s)
+            focus(u,u.search)
             return
         },
         35 => {focus(u,u.search); return},
@@ -216,18 +219,10 @@ fn intercept(mut s: State, event: u64) -> bool needs { Mac, std.sys.Fs } {
             return true
         }
         if (code == 125 || code == 126) && !s.rows.is_empty() {
-            if code == 125 { s.pick_row = std.num.min(s.pick_row+1,s.rows.len()-1) }
-            else if s.pick_row > 0 { s.pick_row -= 1 }
-            s.page = s.pick_row/PAGE_SIZE
-            draw_rows(s)
-            let row = get(s.ui.sheet,c"subviews")
-            for i in 0..get(row,c"count") {
-                let obj = one(row,c"objectAtIndex:",i)
-                if get(obj,c"tag") == 4000+s.pick_row {
-                    let _ = Mac.box(obj,sel(c"scrollRectToVisible:"),bounds(obj))
-                    break
-                }
-            }
+            let (index,rebuild) = step_row(s.pick_row,s.rows.len(),code == 125)
+            s.pick_row = index
+            s.show_pick = true
+            if rebuild {draw_rows(s)} else {focus_row(s)}
             return true
         }
         if code == 48 && s.mode == 10 {focus(u,u.replace_btn); return true}

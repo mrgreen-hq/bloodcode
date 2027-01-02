@@ -6,7 +6,7 @@ struct Shell {
     left: u64, right: u64, shelf: u64, tabs: u64, path: u64, status: u64,
     search: u64, replacement: u64, replace_btn: u64, previous: u64, next_btn: u64,
     toolbar: u64, list: u64, sheet: u64, scope: u64, heading: u64, info: u64, c: Canvas,
-    pin_button: u64 = 0
+    entries: u64, marker: u64, selection: u64, pin_button: u64 = 0
 }
 fn input_box(p: u64, f: Rect, placeholder: str) -> u64 needs { Mac } {
     let input = view(c"NSTextField",p,f,8)
@@ -35,7 +35,7 @@ fn shell(app: u64) -> Shell needs { Mac } {
     let inbox = make(c"NSMenuItem")
     let text_changes = make(c"NSMenuItem")
     let field_changes = make(c"NSMenuItem")
-    let scope = panel(root,rect(0.0,h,w,45.0),0x101216,10)
+    let scope = panel(root,rect(0.0,h,w,45.0),BASE,10)
     set(win,c"setTabbingMode:",2)
     let close = one(win,c"standardWindowButton:",0)
     target(close,inbox,9)
@@ -45,12 +45,12 @@ fn shell(app: u64) -> Shell needs { Mac } {
     let _ = label(left,rect(39.0,h-58.0,119.0,23.0),"BloodCode",TEXT,16.0,0.38,8)
     let _ = button(left,inbox,1,rect(183.0,h-60.0,30.0,28.0),"square.and.pencil","Nuevo archivo  ⌘N",TEXT,8)
     let _ = button(left,inbox,3,rect(216.0,h-60.0,30.0,28.0),"folder.badge.plus","Abrir carpeta  ⇧⌘O",TEXT,8)
-    let toolbar = panel(left,rect(10.0,h-107.0,234.0,34.0),0x101216,8,8.0)
-    let well = panel(left,rect(12.0,h-150.0,230.0,32.0),0x22252D,8,7.0)
+    let toolbar = panel(left,rect(10.0,h-107.0,234.0,34.0),BASE,8,8.0)
+    let well = panel(left,rect(12.0,h-150.0,230.0,32.0),RAISED,8,7.0)
     let _ = button(well,inbox,35,rect(1.0,2.0,29.0,28.0),"magnifyingglass","Buscar",FAINT)
     let search = input_box(well,rect(32.0,6.0,171.0,19.0),"Buscar archivo")
     let _ = button(well,inbox,36,rect(204.0,3.0,23.0,26.0),"xmark.circle.fill","Limpiar",FAINT)
-    let replacement = panel(left,rect(12.0,h-190.0,230.0,32.0),0x22252D,8,7.0)
+    let replacement = panel(left,rect(12.0,h-190.0,230.0,32.0),RAISED,8,7.0)
     let replace_btn = input_box(replacement,rect(9.0,6.0,130.0,19.0),"Reemplazo")
     let previous = button(replacement,inbox,12,rect(140.0,2.0,28.0,28.0),"chevron.up","Anterior  ⇧⌘G",TEXT)
     let next_btn = button(replacement,inbox,11,rect(167.0,2.0,28.0,28.0),"chevron.down","Siguiente  ⌘G",TEXT)
@@ -59,14 +59,19 @@ fn shell(app: u64) -> Shell needs { Mac } {
     let info = label(left,rect(15.0,6.0,226.0,17.0),"",FAINT,11.0,0.0)
     let list = scroll_area(left,rect(0.0,30.0,254.0,h-220.0),16,false,true,PANEL)
     let sheet = view(c"NSView",0,rect(0.0,0.0,254.0,h-220.0))
+    // Keep the keyboard highlight below the buttons. Repainting a page
+    // only replaces the children of entries, never the marker itself.
+    let marker = panel(sheet,rect(7.0,0.0,239.0,26.0),FOCUS,0,6.0)
+    let _ = panel(marker,rect(0.0,4.0,3.0,18.0),MINT,16,1.5)
+    let entries = view(c"NSView",sheet,bounds(sheet),18)
     set(list,c"setDocumentView:",sheet)
     // The center column is sized explicitly by side(). Autoresizing its
     // width first could leave a negative shelf while both panes are visible.
     let right = panel(root,rect(256.0,25.0,w-256.0,h-25.0),BASE,16)
     let width = w-256.0
-    let top = panel(right,rect(0.0,h-67.0,width,42.0),0x13151A,10)
+    let top = panel(right,rect(0.0,h-67.0,width,42.0),PANEL,10)
     let _ = button(top,inbox,7,rect(6.0,6.0,34.0,30.0),"sidebar.left","Mostrar u ocultar panel  ⌘B",FAINT)
-    let shelf = scroll_area(top,rect(44.0,0.0,width-160.0,42.0),2,false,false,0x13151A)
+    let shelf = scroll_area(top,rect(44.0,0.0,width-160.0,42.0),2,false,false,PANEL)
     let tabs = view(c"NSView",0,rect(0.0,0.0,width-160.0,42.0))
     set(shelf,c"setDocumentView:",tabs)
     let _ = button(top,inbox,1,rect(width-111.0,6.0,32.0,30.0),"plus","Nuevo archivo  ⌘N",FAINT,1)
@@ -79,21 +84,21 @@ fn shell(app: u64) -> Shell needs { Mac } {
     set(path,c"setLineBreakMode:",5)
     let pin_button = button(right,inbox,200,rect(width-67.0,h-98.0,28.0,27.0),"pin","Fijar pestaña   ⌥⌘P",FAINT,9)
     let _ = button(right,inbox,14,rect(width-34.0,h-98.0,28.0,27.0),"list.bullet.indent","Ir a símbolo  ⌥⌘O",FAINT,9)
-    let _ = panel(right,rect(0.0,h-101.0,width,1.0),0x1F222A,10)
+    let _ = panel(right,rect(0.0,h-101.0,width,1.0),BORDER,10)
     let c = editor(right,rect(0.0,0.0,width,h-102.0))
     let bottom = panel(root,rect(0.0,0.0,w,25.0),PANEL,2)
     let _ = panel(bottom,rect(0.0,24.0,w,1.0),BORDER,2)
-    let badge = panel(bottom,rect(0.0,0.0,36.0,24.0),0xE44661)
-    let _ = button(badge,inbox,20,rect(1.0,0.0,34.0,24.0),"chevron.left.forwardslash.chevron.right","Paleta de comandos",0xFFFFFF)
-    let _ = label(bottom,rect(47.0,3.0,201.0,17.0),"Blood   /   macOS arm64",FAINT,11.5,0.14)
-    let status = label(bottom,rect(254.0,3.0,w-268.0,17.0),"",0xB6BDCA,11.5,0.0,2)
+    let badge = panel(bottom,rect(0.0,0.0,36.0,24.0),RED)
+    let _ = button(badge,inbox,20,rect(1.0,0.0,34.0,24.0),"chevron.left.forwardslash.chevron.right","Paleta de comandos  ⇧⌘P",BASE)
+    let selection = label(bottom,rect(47.0,3.0,201.0,17.0),"",FAINT,11.5,0.14)
+    let status = label(bottom,rect(254.0,3.0,w-268.0,17.0),"",TEXT,11.5,0.0,2)
     set(status,c"setAlignment:",2)
     set(status,c"setFont:",font(11.0,0.0,true))
     observe(text_changes,"NSTextDidChangeNotification",c.view)
     observe(field_changes,"NSControlTextDidChangeNotification",search)
     do_it(win,c"center")
     Shell { app,win,inbox,text_changes,field_changes,left,right,shelf,tabs,path,status,search,replacement,
-        replace_btn,previous,next_btn,toolbar,list,sheet,scope,heading,info,c,pin_button }
+        replace_btn,previous,next_btn,toolbar,list,sheet,scope,heading,info,c,entries,marker,selection,pin_button }
 }
 priv fn path_width(w: f64) -> f64 {
     if w < 366.0 {0.0} else {w-286.0}

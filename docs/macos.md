@@ -2,6 +2,12 @@
 
 Editor de código para macOS 15 o posterior en Apple Silicon. La aplicación está escrita en Blood 0.0.28. Usa AppKit y Foundation mediante funciones tipadas del runtime de Objective-C. El ejecutable enlaza solo con bibliotecas del sistema. El editor funciona sin conexión y sin instalar clientes de IA.
 
+## Orientarse en la ventana
+
+En la [interfaz en desarrollo](../README.md#macos), la barra inferior indica el total de líneas o cuántas abarca la selección. El margen destaca el número de línea y se ensancha al aumentar el tamaño del texto. La pestaña activa conserva la marca coral y el panel de agentes señala el cliente seleccionado.
+
+Pulsa **⇧⌘P** y recorre los comandos con **↑** y **↓**. La fila resaltada indica qué ejecutarás con **Intro**. Los atajos aparecen junto a cada comando. Prueba **Ir a símbolo** en [Centinela](examples/centinela/README.md) y busca `resumir` en `src/alertas.py`. El panel del agente reconoce Python por el `main.py` de la raíz aunque el ejemplo no tenga un manifiesto de dependencias.
+
 ## MrGreen en dos pasos
 
 1. Abre una carpeta con **⇧⌘O**. En **Agentes → Claude Code**, despliega **Modelo** y elige `mrgreen/lite`, `mrgreen/code` o `mrgreen/reason`. También puedes escribir tu modelo habitual de Claude o dejar el campo vacío para usar su configuración normal.
@@ -18,6 +24,16 @@ Para trabajar sin instalar Claude Code abre **Entorno → MrGreen** con **⇧⌘
 | `mrgreen/fast`, `mrgreen/pro`, `mrgreen/judge`, `mrgreen/capable`, `mrgreen/economy` | Usa la API directa | Análisis y lectura opcional | Obligatoria |
 
 La integración forma parte del adaptador de Claude Code en BloodCode. No modifica la configuración global de Claude. [Rutas, privacidad y pruebas](mrgreen.md) · [Catálogo de MrGreen](https://docs.mrgreen.sh/#models)
+
+## Verificar la descarga
+
+Antes de abrir el paquete, entra en la carpeta de descarga desde Terminal y ejecuta este comando para la versión 0.7.0.
+
+```sh
+shasum -a 256 BloodCode-0.7.0-macos-arm64.zip
+```
+
+Compara la suma completa con la línea de ese mismo archivo en [SHA256SUMS](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/SHA256SUMS). Si difieren, descarta la descarga.
 
 ## Primeros pasos
 
