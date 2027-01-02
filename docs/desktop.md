@@ -33,6 +33,14 @@ tar -xzf BloodCode-0.7.0-linux-x64.tar.gz
 
 En ambos sistemas puedes pasar una carpeta de proyecto como primer argumento. Para comprobar la versión desde una terminal usa `--version`.
 
+## Orientarse en la ventana
+
+En la [interfaz en desarrollo](../README.md#windows), la ruta bajo las pestañas identifica el documento incluso con el explorador oculto. **Nuevo** indica que aún no se ha creado en disco. **Sin guardar** marca las ediciones pendientes. **Cambio externo** tiene prioridad si la copia del disco cambió. En ese caso compara las dos versiones antes de recargar.
+
+Con **Ctrl+F**, **Intro** en el campo de búsqueda avanza y **Mayús+Intro** retrocede. Al estrechar el editor, los botones pasan debajo de los campos. **Esc** devuelve el foco al documento. Pulsa la posición de la barra inferior para saltar a una línea.
+
+Selecciona varias líneas y pulsa **Ctrl+L**. Si activas **Adjuntar selección**, el indicador junto al botón de envío muestra cuántas líneas has elegido o te pide seleccionar texto. El [ejemplo de Linux](../README.md#linux) muestra cómo revisar el contenido antes de enviar.
+
 ## Revisar un fragmento
 
 1. Abre una carpeta de confianza. Con **Ctrl+P** busca un archivo por nombre o ruta y ábrelo con **Intro**.
@@ -99,6 +107,7 @@ Al terminar una CLI, BloodCode revisa los archivos abiertos y marca con `!` los 
 | Crear un archivo en una carpeta existente | **Ctrl+N** |
 | Buscar y reemplazar en el documento | **Ctrl+F** |
 | Buscar la siguiente coincidencia | **F3** |
+| Buscar la anterior en la interfaz en desarrollo | **Mayús+F3** |
 | Ir a línea | **Ctrl+G** |
 | Enfocar la tarea | **Ctrl+L** |
 | Revisión local del borrador | **Ctrl+Mayús+U** |

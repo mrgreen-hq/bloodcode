@@ -10,8 +10,8 @@ namespace eval ::agentUI {
     variable busy 0
 }
 
-proc ::agentUI::spark {w color} {
-    canvas $w -bg #17191f -width 20 -height 20 -bd 0 -highlightthickness 0
+proc ::agentUI::spark {w color bg} {
+    canvas $w -bg $bg -width 20 -height 20 -bd 0 -highlightthickness 0
     $w create polygon 8 2 10 8 16 10 10 12 8 18 6 12 0 10 6 8 -fill $color
     $w create line 16 1 16 6 -fill $color -width 1.5
     $w create line 13.5 3.5 18.5 3.5 -fill $color -width 1.5
@@ -101,6 +101,22 @@ proc ::agentUI::permissions {args} {
     } else {
         $pane.options.edit state !disabled
     }
+    scope
+}
+
+# Display the draft's scope without reading any of the selected text.
+proc ::agentUI::scope {args} {
+    variable pane
+    if {![winfo exists $pane.context]} return
+    if {$::cyberMode} {
+        $pane.context configure -text "Cyber  ·  Sin adjuntos ni edición" -fg #6cdbb1
+    } elseif {!$::attach} {
+        $pane.context configure -text "Sin selección adjunta" -fg #9daec4
+    } elseif {$::selectionInfo eq {}} {
+        $pane.context configure -text "Selecciona texto en el editor" -fg #f4c279
+    } else {
+        $pane.context configure -text "Selección para adjuntar  ·  $::selectionInfo" -fg #6cdbb1
+    }
 }
 
 proc ::agentUI::suggest {text} {
@@ -167,9 +183,9 @@ proc ::agentUI::tagControls {w} {
 }
 
 proc ::agentUI::textArea {w bg height} {
-    text $w.text -bg $bg -fg #e7eaf0 -font bcUI -width 1 -height $height -wrap word \
-        -bd 0 -highlightthickness 0 -padx 0 -pady 0 -insertbackground #e7eaf0 \
-        -selectbackground #36435b -selectforeground white -exportselection 0 \
+    text $w.text -bg $bg -fg #e7edf6 -font bcUI -width 1 -height $height -wrap word \
+        -bd 0 -highlightthickness 0 -padx 0 -pady 0 -insertbackground #e7edf6 \
+        -selectbackground #354d68 -selectforeground white -exportselection 0 \
         -yscrollcommand [list ::agentUI::scroll $w.scroll]
     ttk::scrollbar $w.scroll -orient vertical -command [list $w.text yview]
     grid $w.text -row 0 -column 0 -sticky nsew
@@ -192,16 +208,17 @@ proc agents {w} {
     set ::attach 0
     set ::edit 0
     set ::cyberMode 0
-    set bg #17191f
-    set text #e7eaf0
-    set muted #939daf
-    set line #2a2e38
-    set canvas #111318
+    if {![info exists ::selectionInfo]} {set ::selectionInfo {}}
+    set bg #161b25
+    set text #e7edf6
+    set muted #9daec4
+    set line #2e3748
+    set canvas #10141c
     frame $w -bg $bg -width 350 -height 580
     pack propagate $w 0
     frame $w.header -bg $bg -height 46
     pack propagate $w.header 0
-    ::agentUI::spark $w.header.icon #ff667d
+    ::agentUI::spark $w.header.icon #ff667d $bg
     label $w.header.title -text Agentes -font bcBold -fg $text -bg $bg -padx 0
     actionButton $w.header.web "Chat web" {emit chat} ghost
     actionButton $w.header.mcp "MCP" {emit mcp} ghost
@@ -259,19 +276,17 @@ proc agents {w} {
     grid columnconfigure $p.heading 0 -weight 1
     pack $p.heading -fill x -pady {0 7}
     set box $p.composer
-    frame $box -bg $canvas -padx 10 -pady 9 -highlightthickness 1 -highlightbackground $line
+    frame $box -bg $canvas -padx 10 -pady 9 -highlightthickness 1 -highlightbackground $line -highlightcolor #6cdbb1
     set t [::agentUI::textArea $box $canvas 4]
     set ::agentUI::task $t
-    $t configure -undo 1 -maxundo 24
+    $t configure -undo 1 -maxundo 24 -spacing2 2 -spacing3 2
     bind $t <Control-z> {catch {%W edit undo}; break}
     bind $t <Control-y> {catch {%W edit redo}; break}
     label $box.hint -bg $canvas -fg $muted -font bcUI -anchor w -padx 0 -pady 0 \
         -text "Escribe una tarea para el agente…"
     bind $box.hint <Button-1> {focusTask}
-    bind $t <FocusIn> [list $box configure -highlightbackground #6cdbb1]
-    bind $t <FocusOut> [list $box configure -highlightbackground $line]
-    bind $t <FocusIn> +::agentUI::hint
-    bind $t <FocusOut> +::agentUI::hint
+    bind $t <FocusIn> ::agentUI::hint
+    bind $t <FocusOut> ::agentUI::hint
     bind $t <<Modified>> {if {[%W edit modified]} {::agentUI::hint; %W edit modified 0}}
     bind $t <Control-Return> {emit send; break}
     frame $box.chips -bg $canvas
@@ -287,14 +302,17 @@ proc agents {w} {
     pack $box -fill x
 
     frame $p.options -bg $bg
-    ttk::checkbutton $p.options.attach -text "Adjuntar selección" -variable ::attach
-    ttk::checkbutton $p.options.edit -text "Permitir edición" -variable ::edit
+    ttk::checkbutton $p.options.attach -text "Adjuntar selección" -variable ::attach -style Agent.TCheckbutton
+    ttk::checkbutton $p.options.edit -text "Permitir edición" -variable ::edit -style Agent.TCheckbutton
     pack $p.options.attach -side left
     pack $p.options.edit -side right
-    pack $p.options -fill x -pady {10 12}
+    pack $p.options -fill x -pady {10 4}
+    label $p.context -font bcSmall -bg $bg -anchor w -padx 0
+    pack $p.context -fill x -pady {0 11}
     frame $p.go -bg $bg
     actionButton $p.go.send "Revisar y enviar" {emit send} primary
     actionButton $p.go.stop "Detener" {emit stop}
+    $p.go.stop configure -fg #ff8295 -activeforeground #ff8295
     grid $p.go.send -row 0 -column 0 -sticky ew
     grid $p.go.stop -row 0 -column 0 -sticky ew
     grid columnconfigure $p.go 0 -weight 1
@@ -308,12 +326,12 @@ proc agents {w} {
     pack $p.result.title -side left
     pack $p.result.review -side right
     pack $p.result -fill x
-    frame $p.answer -bg $bg
-    set ::agentUI::output [::agentUI::textArea $p.answer $bg 4]
-    $::agentUI::output configure -state disabled
-    frame $p.answer.hint -bg $bg
-    ::agentUI::spark $p.answer.hint.icon $muted
-    label $p.answer.hint.text -text "Aquí verás el resultado" -bg $bg -fg $muted -font bcSmall
+    frame $p.answer -bg $canvas -padx 10 -pady 9 -highlightthickness 1 -highlightbackground $line -highlightcolor #6cdbb1
+    set ::agentUI::output [::agentUI::textArea $p.answer $canvas 4]
+    $::agentUI::output configure -spacing2 3 -spacing3 2 -state disabled
+    frame $p.answer.hint -bg $canvas
+    ::agentUI::spark $p.answer.hint.icon $muted $canvas
+    label $p.answer.hint.text -bg $canvas -fg $muted -font bcSmall
     pack $p.answer.hint.icon -pady {0 6}
     pack $p.answer.hint.text
     pack $p.answer -fill both -expand 1 -pady {6 7}
@@ -329,8 +347,16 @@ proc agents {w} {
     bind BCAgentPanel <Button-4> {::agentUI::wheel %W -1}
     bind BCAgentPanel <Button-5> {::agentUI::wheel %W 1}
     ::agentUI::tagControls $p
+    trace add variable ::selectionInfo write ::agentUI::scope
+    trace add variable ::attach write ::agentUI::scope
     trace add variable ::model write ::agentUI::permissions
     trace add variable ::cyberMode write ::agentUI::permissions
+    bind $w <Destroy> {
+        trace remove variable ::selectionInfo write ::agentUI::scope
+        trace remove variable ::attach write ::agentUI::scope
+        trace remove variable ::model write ::agentUI::permissions
+        trace remove variable ::cyberMode write ::agentUI::permissions
+    }
     ::agentUI::providerChanged
     ::agentUI::hint
     agentBusy 0
@@ -376,7 +402,7 @@ proc agentAnswer {text} {
     $t configure -state disabled
     set hint $::agentUI::pane.answer.hint
     if {$text eq ""} {
-        $hint.text configure -text [expr {$::agentUI::busy ? "Esperando al agente…" : "Aquí verás el resultado"}]
+        $hint.text configure -text [expr {$::agentUI::busy ? "Esperando al agente…" : "Aquí aparecerá la respuesta"}]
         place $hint -relx 0.5 -rely 0.5 -anchor center
     } else {
         place forget $hint

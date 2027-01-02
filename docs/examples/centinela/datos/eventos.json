@@ -1,0 +1,4 @@
+[
+  {"rule": {"level": 12}, "description": "Primer evento de prueba"},
+  {"rule": {"level": 5}, "description": "Segundo evento de prueba"}
+]

@@ -70,7 +70,7 @@ priv fn discover_stack(root: str) -> Vec<str> needs { std.sys.Fs } {
     if discover_marker(root, "Cargo.toml") { found.push("Rust") }
     if discover_marker(root, "package.json") { found.push("Node.js") }
     if discover_marker(root, "tsconfig.json") { found.push("TypeScript") }
-    if discover_any(root, ["pyproject.toml", "requirements.txt", "setup.py", "Pipfile"]) { found.push("Python") }
+    if discover_any(root, ["pyproject.toml", "requirements.txt", "setup.py", "Pipfile", "main.py"]) { found.push("Python") }
     if discover_any(root, ["go.mod", "go.work"]) { found.push("Go") }
     if discover_any(root, ["CMakeLists.txt", "meson.build"]) { found.push("C/C++") }
     if discover_marker(root, "build.zig") { found.push("Zig") }
@@ -245,6 +245,22 @@ test "discovery recognizes project technology without reading file contents" {
         assert !d.detail.contains("NEVER DISPLAY THIS CONTENT")
         assert d.plugins.contains("Claude") && d.plugins.contains("MCP")
         assert d.preferred == 0
+    }
+}
+
+test "discovery recognizes a root main.py once and ignores nested files and links" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/demo/src")?
+        std.sys.write_text("/demo/src/main.py", "private source")?
+        assert !discover("/demo", "").stack.contains("Python")
+        std.sys.Fs.symlink("/demo/src/main.py", "/demo/main.py")?
+        assert !discover("/demo", "").stack.contains("Python")
+        std.sys.Fs.remove("/demo/main.py")?
+        std.sys.write_text("/demo/main.py", "private source")?
+        let d = discover("/demo", "")
+        assert d.stack == "Python" && !d.detail.contains("private source")
+        std.sys.write_text("/demo/pyproject.toml", "")?
+        assert discover("/demo", "").stack == "Python"
     }
 }
 

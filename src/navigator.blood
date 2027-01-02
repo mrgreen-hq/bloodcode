@@ -104,8 +104,8 @@ fn nav_controls(u: Shell, mode: u64) needs { Mac } {
     for i in 0..5u64 {
         let x = 3.0+i.to_f64()*46.0
         let selected = kinds[i] == mode
-        if selected { let _ = panel(u.toolbar,rect(x,3.0,44.0,28.0),0x34222C,0,6.0) }
-        let _ = button(u.toolbar,u.inbox,kinds[i],rect(x,2.0,44.0,30.0),icons[i],tips[i],if selected {RED} else {FAINT})
+        if selected { let _ = panel(u.toolbar,rect(x,3.0,44.0,28.0),FOCUS,0,6.0) }
+        let _ = button(u.toolbar,u.inbox,kinds[i],rect(x,2.0,44.0,30.0),icons[i],tips[i],if selected {MINT} else {FAINT})
     }
     let placeholder = match mode {
         10 => "Buscar en archivo",
@@ -124,12 +124,48 @@ fn nav_controls(u: Shell, mode: u64) needs { Mac } {
     locate(u.heading,rect(16.0,h-157.0-shift,220.0,16.0))
     locate(u.list,rect(0.0,30.0,254.0,h-195.0-shift))
 }
-fn row_height(r: Row) -> f64 { if r.detail == "" {28.0} else {45.0} }
+// A keyboard shortcut shares the row with its command. File paths and
+// match previews keep a full second line.
+priv fn shortcut(r: Row) -> bool {
+    r.path.is_empty() && (r.detail.contains("⌘") || r.detail.starts_with("⌃"))
+}
+fn row_height(r: Row) -> f64 { if r.detail == "" || shortcut(r) {28.0} else {45.0} }
 const PAGE_SIZE: u64 = 80
+
+// The selected index is the only source of truth for the current page.
+fn step_row(index: u64, count: u64, down: bool) -> (u64,bool) {
+    if count == 0 {return (0,false)}
+    let next = if down {std.num.min(index+1,count-1)} else if index > 0 {index-1} else {0}
+    (next,index/PAGE_SIZE != next/PAGE_SIZE)
+}
+// Clicking a page button selects its first visible row, including in
+// an unfiltered tree where no keyboard selection was shown initially.
+priv fn page_pick(mut index: u64, mut visible: bool, count: u64, forward: bool) {
+    visible = count != 0
+    if !visible {index = 0; return}
+    let page = std.num.min(index,count-1)/PAGE_SIZE
+    if !forward && page > 0 {page -= 1}
+    if forward && (page+1)*PAGE_SIZE < count {page += 1}
+    index = page*PAGE_SIZE
+}
+priv fn row_rect(rows: Vec<Row>, index: u64, height: f64) -> Rect {
+    let first = index/PAGE_SIZE*PAGE_SIZE
+    let y = height-4.0-if first > 0 {32.0} else {0.0}
+    for i in first..=index {y -= row_height(rows[i])}
+    rect(7.0,y+1.0,239.0,row_height(rows[index])-2.0)
+}
+fn focus_row(s: State) needs { Mac } {
+    let u = s.ui
+    let frame = row_rect(s.rows,s.pick_row,bounds(u.sheet).h)
+    locate(u.marker,frame)
+    set(u.marker,c"setHidden:",0)
+    let _ = Mac.box(u.sheet,sel(c"scrollRectToVisible:"),frame)
+}
 fn draw_rows(s: State) needs { Mac } {
     let u = s.ui
-    clear(u.sheet)
-    let first = s.page*PAGE_SIZE
+    clear(u.entries)
+    set(u.marker,c"setHidden:",1)
+    let first = s.pick_row/PAGE_SIZE*PAGE_SIZE
     let last = std.num.min(s.rows.len(),first+PAGE_SIZE)
     let all = s.rows.len()
     let mut_height = if first != 0 {32.0} else {0.0}
@@ -140,37 +176,45 @@ fn draw_rows(s: State) needs { Mac } {
     let y = height-4.0
     if first != 0 {
         y -= 32.0
-        let _ = text_button(u.sheet,u.inbox,33,rect(18.0,y,208.0,32.0),"↑  Anteriores",BLUE,12.0)
+        let _ = text_button(u.entries,u.inbox,33,rect(18.0,y,208.0,32.0),"↑  Anteriores",BLUE,12.0)
     }
     let chosen = s.docs[s.active].path
     for i in first..last {
         let r = s.rows[i]
         let h = row_height(r)
         y -= h
-        let active = ((s.query != "" || s.mode == 25) && i == s.pick_row) ||
-            (s.mode == 13 && s.query.is_empty() && r.action == 41 && chosen == std.path.join(s.root,r.path))
+        let active = s.mode == 13 && s.query.is_empty() && r.action == 41 && chosen == std.path.join(s.root,r.path)
         let l = (std.num.min(r.depth,7u64)*13).to_f64()+12.0
-        if active { let _ = panel(u.sheet,rect(7.0,y+1.0,239.0,h-2.0),0x2A2F3A,0,6.0) }
+        if active {
+            let _ = panel(u.entries,rect(12.0,y+1.0,234.0,h-2.0),RAISED,0,6.0)
+            let _ = panel(u.entries,rect(243.0,y+5.0,3.0,h-10.0),RED,0,1.5)
+        }
         let row_id = 4000+i
-        let _ = button(u.sheet,u.inbox,row_id,rect(l,y,24.0,h),r.icon,r.title,r.ink)
-        let full = r.detail == ""
-        let b = text_button(u.sheet,u.inbox,row_id,rect(l+29.0,y+if full {0.0} else {19.0},198.0-l,if full {h} else {24.0}),
-                  r.title,if active {0xFFFFFF} else {TEXT},12.5,if r.action == 40 {0.24} else {0.0})
+        let _ = button(u.entries,u.inbox,row_id,rect(l,y,24.0,h),r.icon,r.title,r.ink)
+        let key = shortcut(r)
+        let full = r.detail == "" || key
+        let width = if key {154.0-l} else {207.0-l}
+        let b = text_button(u.entries,u.inbox,row_id,rect(l+29.0,y+if full {0.0} else {19.0},width,if full {h} else {24.0}),
+                  r.title,TEXT,12.5,if active || r.action == 40 {0.24} else {0.0})
         set(b,c"setToolTip:",ns(if r.path == "" {r.title.clone()} else {r.path.clone()}))
-        if !full {
-            let _ = text_button(u.sheet,u.inbox,row_id,rect(l+29.0,y+1.0,198.0-l,19.0),r.detail,FAINT,11.0)
+        if key {
+            let hint = text_button(u.entries,u.inbox,row_id,rect(184.0,y,52.0,h),r.detail,FAINT,11.5)
+            set(hint,c"setAlignment:",2)
+        } else if !full {
+            let _ = text_button(u.entries,u.inbox,row_id,rect(l+29.0,y+1.0,207.0-l,19.0),r.detail,FAINT,11.0)
         }
     }
     if last < all {
-        let _ = text_button(u.sheet,u.inbox,34,rect(18.0,y-32.0,205.0,30.0),"Siguientes  ↓",BLUE,12.0)
+        let _ = text_button(u.entries,u.inbox,34,rect(18.0,y-32.0,205.0,30.0),"Siguientes  ↓",BLUE,12.0)
     }
     let clip = get(u.list,c"contentView")
     Mac.point(clip,sel(c"scrollToPoint:"),Pair{x:0.0,y:height-bounds(clip).h})
     set(u.list,c"reflectScrolledClipView:",clip)
+    if s.show_pick && s.pick_row < last {focus_row(s)}
 }
 fn refresh(mut s: State, submitted: bool = false) needs { Mac, std.sys.Fs } {
-    s.page = 0
     s.pick_row = 0
+    s.show_pick = s.query != "" || s.mode != 13 || s.root.is_empty()
     s.rows = results(s,submitted)
     let h = match s.mode {
         10 => "COINCIDENCIAS",
@@ -209,3 +253,49 @@ fn mode(mut s: State, kind: u64) needs { Mac, std.sys.Fs } {
     set(s.ui.search,c"selectText:",0)
 }
 
+test "navigator keeps shortcuts inline and reserves a second line for results" {
+    let rows: Vec<Row> = [Row{title:"Guardar",detail:"⌘S"},Row{title:"a",path:"src/a",detail:"⌘ in code"}]
+    let first = row_rect(rows,0,300.0)
+    let next = row_rect(rows,1,300.0)
+    assert first.y == 269.0 && first.h == 26.0
+    assert next.y == 224.0 && next.h == 43.0
+    for i in 2u64..=PAGE_SIZE {rows.push(Row{title:"$i"})}
+    let start = row_rect(rows,PAGE_SIZE,300.0)
+    assert start.y == first.y-32.0 && start.h == first.h
+}
+
+test "navigator rebuilds only at page crossings and clamps both ends" {
+    let index = 0u64
+    let rebuilds = 0u64
+    let count = PAGE_SIZE*2+1
+    for i in 0..count {
+        let (next,changed) = step_row(index,count,true)
+        if changed {rebuilds += 1}
+        assert next == std.num.min(i+1,count-1)
+        index = next
+    }
+    assert rebuilds == 2
+    for i in 0..count {
+        let (next,changed) = step_row(index,count,false)
+        if changed {rebuilds += 1}
+        assert next == count-1-std.num.min(i+1,count-1)
+        index = next
+    }
+    assert index == 0 && rebuilds == 4
+}
+
+test "page buttons reveal the first tree row before arrow navigation" {
+    let index = 12u64
+    let visible = false
+    let count = PAGE_SIZE+2
+    page_pick(mut index,mut visible,count,true)
+    assert visible && index == PAGE_SIZE
+    let (next,changed) = step_row(index,count,true)
+    assert !changed && next == PAGE_SIZE+1
+    let (prev,back) = step_row(index,count,false)
+    assert back && prev == PAGE_SIZE-1
+    page_pick(mut index,mut visible,count,false)
+    assert visible && index == 0
+    page_pick(mut index,mut visible,0,true)
+    assert !visible && index == 0
+}

@@ -1,11 +1,14 @@
 namespace bloodcode
 
-const BASE: u64 = 0x101216
-const PANEL: u64 = 0x16181E
-const BORDER: u64 = 0x282B33
-const FAINT: u64 = 0x8C94A5
-const TEXT: u64 = 0xDFE2EB
-const RED: u64 = 0xFF6379
+const BASE: u64 = 0x10141C
+const PANEL: u64 = 0x161B25
+const RAISED: u64 = 0x222A38
+const FOCUS: u64 = 0x1B3939
+const MINT: u64 = 0x6CDBB1
+const BORDER: u64 = 0x303B4C
+const FAINT: u64 = 0x9DAEC4
+const TEXT: u64 = 0xE7EDF6
+const RED: u64 = 0xFF667D
 const BLUE: u64 = 0x85BAFF
 
 @derive(Copy)
@@ -29,9 +32,9 @@ fn textbox(sc: u64, editable: bool) -> u64 needs { Mac } {
               c"setContinuousSpellCheckingEnabled:",c"setSmartInsertDeleteEnabled:",c"setAutomaticLinkDetectionEnabled:",
               c"setUsesFontPanel:",c"setUsesFindPanel:"] { set(tv,k,0) }
     set(tv,c"setFont:",font(14.0,0.0,true))
-    set(tv,c"setTextColor:",color(if editable { TEXT } else { 0x687286 }))
+    set(tv,c"setTextColor:",color(if editable { TEXT } else { 0x8294AC }))
     set(tv,c"setBackgroundColor:",color(BASE))
-    set(tv,c"setInsertionPointColor:",color(RED))
+    set(tv,c"setInsertionPointColor:",color(MINT))
     set(tv,c"setEditable:",if editable {1} else {0})
     set(tv,c"setSelectable:",if editable {1} else {0})
     set(tv,c"setVerticallyResizable:",1)
@@ -50,11 +53,35 @@ fn textbox(sc: u64, editable: bool) -> u64 needs { Mac } {
     set(sc,c"setDocumentView:",tv)
     tv
 }
+// Allow five monospaced digits to grow together. Keep the same width for
+// all documents at each zoom level so adding a line cannot shift the text.
+priv fn editor_frames(f: Rect, zoom: f64) -> (Rect,Rect) {
+    let width = 72.0+3.0*std.num.max(0.0,zoom-14.0)
+    (rect(0.0,0.0,width,f.h),rect(width+1.0,0.0,f.w-width-1.0,f.h))
+}
+fn resize_gutter(c: Canvas, zoom: f64) needs { Mac } {
+    let (ruler,code) = editor_frames(bounds(c.frame),zoom)
+    if bounds(c.gutter_scroll).w == ruler.w {return}
+    locate(c.gutter_scroll,ruler)
+    locate(c.gutter,rect(0.0,0.0,ruler.w,bounds(c.gutter).h))
+    locate(c.scroll,code)
+}
+test "zoom leaves a single divider and space for five gutter digits" {
+    for size in 10u64..=26u64 {
+        let zoom = size.to_f64()
+        let (ruler,code) = editor_frames(rect(0.0,0.0,274.0,500.0),zoom)
+        if size <= 14 {assert ruler.w == 72.0}
+        // Two 7 pt insets and two 5 pt text container paddings.
+        assert ruler.w-24.0 >= 5.0*0.64*zoom
+        assert code.x == ruler.w+1.0 && code.x+code.w == 274.0 && code.w > 0.0
+    }
+}
 fn editor(parent: u64, f: Rect) -> Canvas needs { Mac } {
-    let body = panel(parent,f,BASE,18)
-    let ruler = scroll_area(body,rect(0.0,0.0,72.0,f.h),16,false,false,BASE)
-    let sc = scroll_area(body,rect(73.0,0.0,f.w - 73.0,f.h),18,true,true,BASE)
-    let _ = panel(body,rect(72.0,0.0,1.0,f.h),0x1E2027,16)
+    // The one-point gap between the scroll views exposes the divider.
+    let body = panel(parent,f,RAISED,18)
+    let (column,code) = editor_frames(f,14.0)
+    let ruler = scroll_area(body,column,16,false,false,BASE)
+    let sc = scroll_area(body,code,18,true,true,BASE)
     let tv = textbox(sc,true)
     let gutter = textbox(ruler,false)
     set(gutter,c"setAccessibilityElement:",0)
@@ -63,9 +90,43 @@ fn editor(parent: u64, f: Rect) -> Canvas needs { Mac } {
     set(layout,c"setAllowsNonContiguousLayout:",1)
     Canvas { frame: body, scroll: sc, view: tv, gutter, gutter_scroll: ruler, layout }
 }
+const GUTTER_LIMIT: u64 = 50000
+
+// Each preceding number takes a digit and a newline, plus another digit
+// per power of ten it reached. The gutter is ASCII, so these are NSRanges.
+priv fn number_span(line: u64) -> Span {
+    if line == 0 || line > GUTTER_LIMIT {return Span{start:0,size:0}}
+    let start = (line-1)*2
+    let size = 1u64
+    let threshold = 10u64
+    while line >= threshold {
+        start += line-threshold
+        size += 1
+        threshold *= 10
+    }
+    Span{start,size}
+}
+fn highlight_number(c: Canvas, before: u64, line: u64) needs { Mac } {
+    if before == line {return}
+    let layout = get(c.gutter,c"layoutManager")
+    let key = ns("NSColor")
+    if before > 0 {Mac.del(layout,sel(c"removeTemporaryAttribute:forCharacterRange:"),key,number_span(before))}
+    if line > 0 {Mac.add(layout,sel(c"addTemporaryAttribute:value:forCharacterRange:"),key,color(MINT),number_span(line))}
+}
+test "gutter spans include only digits across decimal boundaries" {
+    let pos = 0u64
+    for line in 1u64..=GUTTER_LIMIT {
+        let span = number_span(line)
+        let digits = "$line"
+        assert span.start == pos && span.size == digits.len()
+        pos += digits.len()+1
+    }
+    assert number_span(0).size == 0 && number_span(GUTTER_LIMIT+1).size == 0
+}
+
 fn numbers(c: Canvas, count: u64) needs { Mac } {
     let list = ""
-    if count <= 50000 {
+    if count <= GUTTER_LIMIT {
         for i in 0..count {
             if i > 0 { list.push("\n") }
             std.text.push_u64(mut list,i+1)
@@ -98,7 +159,7 @@ fn reink(c: Canvas, text: str, name: str) needs { Mac } {
     Mac.del(c.layout,sel(c"removeTemporaryAttribute:forCharacterRange:"),key,Span {start:0,size:n})
     // Avoid full-document styling on very large buffers.
     if text.len() > 524288 { return }
-    let colors = [color(TEXT),color(0x7C889C),color(0x87D7B3),color(0xFF7889),color(BLUE),
+    let colors = [color(TEXT),color(FAINT),color(0x87D7B3),color(0xFF7889),color(BLUE),
                   color(0xF3C87B),color(0xCAA1FF),color(0xC4A2FC)]
     let op = sel(c"addTemporaryAttribute:value:forCharacterRange:")
     let spans = highlight(text,name)

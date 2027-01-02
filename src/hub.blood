@@ -12,7 +12,7 @@ struct Hub {
     home: str = "", registry: str = "", servers: Vec<Server> = [], current_server: u64 = 0,
     pane: u64 = 0, body: u64 = 0, output: u64 = 0, model: u64 = 0, claude_model: u64 = 0, prompt: u64 = 0,
     heading: u64 = 0, edit: u64 = 0, context: u64 = 0, send: u64 = 0, banner: u64 = 0,
-    states: Vec<u64> = [], marks: Vec<u64> = [], manager: u64 = 0, mcp_list: u64 = 0,
+    states: Vec<u64> = [], marks: Vec<u64> = [], accents: Vec<u64> = [], manager: u64 = 0, mcp_list: u64 = 0,
     server_name: u64 = 0, server_address: u64 = 0, server_args: u64 = 0, toggle: u64 = 0,
     server_status: u64 = 0, remove: u64 = 0, stop: u64 = 0, settings: u64 = 0
 }
@@ -67,9 +67,9 @@ fn hub_setup(u: Shell, home: str) -> Hub needs { Mac, std.sys.Fs } {
     let _ = panel(outer,rect(0.0,0.0,1.0,h),BORDER,16)
     let _ = button(outer,u.inbox,51,rect(12.0,h-35.0,24.0,28.0),"sparkles","Agentes  ⌘L",RED,8)
     let _ = label(outer,rect(41.0,h-33.0,65.0,22.0),"Agentes",TEXT,15.0,0.32,8)
-    let _ = pill(outer,u.inbox,85,rect(108.0,h-34.0,58.0,25.0),"Cyber",0x193D36,0x89DFB8,8)
-    let _ = pill(outer,u.inbox,25,rect(170.0,h-34.0,71.0,25.0),"Cambios",0x2B303B,TEXT,8)
-    let _ = pill(outer,u.inbox,52,rect(245.0,h-34.0,46.0,25.0),"MCP",0x2B303B,TEXT,8)
+    let _ = pill(outer,u.inbox,85,rect(108.0,h-34.0,58.0,25.0),"Cyber",FOCUS,MINT,8)
+    let _ = pill(outer,u.inbox,25,rect(170.0,h-34.0,71.0,25.0),"Cambios",RAISED,TEXT,8)
+    let _ = pill(outer,u.inbox,52,rect(245.0,h-34.0,46.0,25.0),"MCP",RAISED,TEXT,8)
     let _ = button(outer,u.inbox,50,rect(295.0,h-35.0,32.0,28.0),"sidebar.right","Ocultar agentes  ⇧⌘L",FAINT,8)
     let _ = panel(outer,rect(1.0,h-43.0,339.0,1.0),BORDER,10)
     let y = h-44.0
@@ -84,6 +84,7 @@ fn hub_setup(u: Shell, home: str) -> Hub needs { Mac, std.sys.Fs } {
         mut_hub.lanes.push(Lane{provider,model:prefs("model.$i"),custom:prefs("cli.$i")})
         let box = panel(body,rect(12.0,y-33.0-i.to_f64()*28.0,315.0,27.0),PANEL,8,6.0)
         mut_hub.marks.push(box)
+        mut_hub.accents.push(panel(box,rect(0.0,5.0,3.0,17.0),MINT,0,1.5))
         let _ = button(box,u.inbox,60+i,rect(4.0,1.0,28.0,25.0),titles[i],list[i].name,colors[i])
         let _ = text_button(box,u.inbox,60+i,rect(36.0,0.0,135.0,27.0),list[i].name,TEXT,13.0,0.24)
         let status = text_button(box,u.inbox,60+i,rect(174.0,0.0,131.0,27.0),"",FAINT,11.0)
@@ -92,7 +93,7 @@ fn hub_setup(u: Shell, home: str) -> Hub needs { Mac, std.sys.Fs } {
     }
     let _ = panel(body,rect(14.0,y-149.0,311.0,1.0),BORDER,8)
     let _ = label(body,rect(17.0,y-177.0,90.0,19.0),"Modelo",FAINT,12.0,0.22,8)
-    let model_bg = panel(body,rect(79.0,y-182.0,213.0,29.0),0x232630,8,6.0)
+    let model_bg = panel(body,rect(79.0,y-182.0,213.0,29.0),RAISED,8,6.0)
     mut_hub.model = input_box(model_bg,rect(8.0,4.0,197.0,20.0),"Por defecto del cliente")
     let claude = view(c"NSComboBox",body,rect(77.0,y-183.0,217.0,30.0),8)
     set(claude,c"setAccessibilityLabel:",ns("Modelo de Claude Code o MrGreen"))
@@ -110,18 +111,22 @@ fn hub_setup(u: Shell, home: str) -> Hub needs { Mac, std.sys.Fs } {
     let _ = button(body,u.inbox,55,rect(222.0,y-220.0,30.0,28.0),"stethoscope","Comprobar versión sin enviar código",FAINT,8)
     let _ = button(body,u.inbox,58,rect(258.0,y-220.0,30.0,28.0),"doc.on.doc","Copiar salida",FAINT,8)
     let _ = button(body,u.inbox,56,rect(294.0,y-220.0,30.0,28.0),"arrow.down.doc","Recargar archivo desde el disco",FAINT,8)
-    mut_hub.output = box_text(body,rect(13.0,208.0,313.0,y-435.0),false,18,0x101216,true)
+    mut_hub.output = box_text(body,rect(13.0,208.0,313.0,y-435.0),false,18,BASE,true)
     mut_hub.banner = label(body,rect(16.0,181.0,307.0,18.0),"",FAINT,11.5)
-    let _ = label(body,rect(16.0,155.0,67.0,19.0),"Tarea",TEXT,13.0,0.26)
-    let _ = text_button(body,u.inbox,65,rect(105.0,155.0,65.0,24.0),"Explicar",BLUE,11.5)
-    let _ = text_button(body,u.inbox,66,rect(181.0,155.0,65.0,24.0),"Revisar",BLUE,11.5)
-    let _ = text_button(body,u.inbox,67,rect(259.0,155.0,65.0,24.0),"Pruebas",BLUE,11.5)
-    mut_hub.prompt = box_text(body,rect(13.0,75.0,313.0,79.0),true,2,0x232630)
+    let _ = label(body,rect(16.0,157.0,78.0,19.0),"Tarea  ⌘L",TEXT,13.0,0.26)
+    let suggestions = ["Explicar","Revisar","Pruebas"]
+    for i in 0..3u64 {
+        let pad = rect(104.0+i.to_f64()*76.0,156.0,70.0,22.0)
+        let add = pill(body,u.inbox,65+i,pad,suggestions[i],RAISED,MINT)
+        set(add,c"setToolTip:",ns("Añadir al borrador y desactivar el permiso de edición o lectura"))
+    }
+    mut_hub.prompt = box_text(body,rect(13.0,75.0,313.0,75.0),true,2,RAISED)
     set(mut_hub.prompt,c"setAccessibilityLabel:",ns("Tarea para el agente"))
     mut_hub.context = switch_box(body,rect(15.0,46.0,173.0,22.0),"Adjuntar selección")
     mut_hub.edit = switch_box(body,rect(198.0,46.0,130.0,22.0),"Permitir edición")
-    mut_hub.stop = pill(body,u.inbox,54,rect(13.0,10.0,85.0,28.0),"Detener",0x2B303B,TEXT)
-    mut_hub.send = pill(body,u.inbox,53,rect(108.0,10.0,218.0,28.0),"Ejecutar    ⌘↩",0xD63E59,0xFFFFFF)
+    mut_hub.stop = pill(body,u.inbox,54,rect(13.0,10.0,85.0,28.0),"Detener",RAISED,TEXT)
+    mut_hub.send = pill(body,u.inbox,53,rect(108.0,10.0,218.0,28.0),"Revisar envío    ⌘↩",MINT,BASE)
+    set(mut_hub.send,c"setToolTip:",ns("Revisa el destino y confirma antes de enviar la tarea"))
     if home != "" {mut_hub.servers = servers_load(mut_hub.registry)}
     mcp_setup(mut mut_hub,u,y)
     connection_setup(mut mut_hub,u,y)
@@ -134,7 +139,7 @@ fn banner(h: Hub, msg: str) needs { Mac } {
     set(h.banner,c"setToolTip:",ns(msg))
 }
 fn traffic(h: Hub) needs { Mac } {
-    let api_title = ns(if h.link.ready {h.link.title.clone()} else {"Configurar  +"})
+    let api_title = if h.link.ready {h.link.title.clone()} else {"Configurar  +"}
     for i in 0..5u64 {
         let lane = h.lanes[i]
         let state = if lane.job.running { if lane.stopped {"Deteniendo…"} else {"En curso  ●"} }
@@ -144,9 +149,13 @@ fn traffic(h: Hub) needs { Mac } {
             else if lane.last != "" { if lane.job.status == 0 {"Finalizado"} else {"Error ${lane.job.status}"} }
             else if i==4 {"API"}
             else if executable(lane) == "" {"Sin CLI"} else {"Detectado"}
-        paint(h.marks[i],if i == h.active {0x2B303B} else {PANEL},6.0)
-        set(h.states[i],c"setTitle:",if state=="API" {api_title} else {ns(state)})
-        let tint = if lane.job.running || state.starts_with("CLI verificada") {0x72DEB6} else if state.starts_with("Error") {RED} else {FAINT}
+        paint(h.marks[i],if i == h.active {FOCUS} else {PANEL},6.0)
+        set(h.accents[i],c"setHidden:",if i == h.active {0} else {1})
+        let selected = if i == h.active {", seleccionado"} else {""}
+        let caption = if state=="API" {api_title} else {state}
+        set(h.states[i],c"setAccessibilityLabel:",ns("${lane.provider.name}$selected, $caption"))
+        set(h.states[i],c"setTitle:",ns(caption))
+        let tint = if lane.job.running || state.starts_with("CLI verificada") {MINT} else if state.starts_with("Error") {RED} else {FAINT}
         set(h.states[i],c"setContentTintColor:",color(tint))
         set(h.states[i],c"setToolTip:",ns(if i==4 {"Configurar API y entorno local"} else {executable(lane)}))
     }
@@ -169,7 +178,8 @@ fn redraw_hub(h: Hub, root: str) needs { Mac } {
     traffic(h)
     let lane = h.lanes[h.active]
     let name = lane.provider.name
-    set(h.heading,c"setStringValue:",ns("SALIDA   /   ${std.text.upper(name)}"))
+    set(h.heading,c"setStringValue:",ns(std.text.upper(name)))
+    set(h.output,c"setAccessibilityLabel:",ns("Salida de $name"))
     let text = if lane.log != "" {lane.log.clone()}
         else if lane.cyber {"MrGreen Cyber   ·   Solo texto\n\nSe omiten la selección y la ruta del documento. Para una tarea normal elige Agentes → Salir de Cyber y vaciar tarea."}
         else if h.active==4 {
@@ -178,7 +188,7 @@ fn redraw_hub(h: Hub, root: str) needs { Mac } {
             } else if h.link.ready {"${h.link.title}   ·   API\n\n${h.link.base}\n\nLa consulta incluye la tarea y el nombre del archivo en foco. Activa Leer archivo para permitir búsquedas en este documento."}
             else {"Configura tu clave API o elige un modelo local en Entorno   ⇧⌘I."}
         }
-        else if executable(lane) == "" {"No se encontró la CLI de $name.\n\nUsa el control junto al modelo para elegir su ejecutable."}
+        else if executable(lane) == "" {"Falta la CLI de $name.\n\nElige el ejecutable junto a Modelo o configura una API en Entorno (⇧⌘I)."}
         else {
             let intro = if root.is_empty() {"Abre una carpeta con ⇧⌘O."} else {"Proyecto · ${base_name(root)}"}
             let hint = if h.active==0 {"\n\nMrGreen · Despliega Modelo para elegir Lite sin clave, Code o Reason."} else {""}

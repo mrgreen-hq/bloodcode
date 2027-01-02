@@ -43,7 +43,14 @@ proc runTests {} {
     agentBinary $literal
     set ::edit 1
     set ::attach 1
+    check {[$p.context cget -text] eq "Selecciona texto en el editor"}
+    set ::selectionInfo "3 l\u00edneas"
+    check {[$p.context cget -text] eq "Selecci\u00f3n para adjuntar  \u00b7  3 l\u00edneas"}
+    set ::selectionInfo {}
+    check {[$p.context cget -text] eq "Selecciona texto en el editor"}
     agentDraft $literal 1
+    set ::selectionInfo "1 l\u00ednea"
+    check {[$p.context cget -text] eq "Cyber  \u00b7  Sin adjuntos ni edici\u00f3n"}
     catch {$::agentUI::task edit undo}
     check {[agentTask] eq $literal && !$::attach && !$::edit}
     check {[$p.options.edit instate disabled] && [$p.options.attach instate disabled]}
@@ -52,6 +59,7 @@ proc runTests {} {
     selectItem $provider 0
     check {$::program eq $literal}
     agentDraft {Pregunta} 0
+    check {[$p.context cget -text] eq "Sin selecci\u00f3n adjunta"}
     $p.composer.chips.tests invoke
     check {[string first "Pregunta\n" [agentTask]] == 0}
     set ::attach 1
@@ -97,6 +105,8 @@ proc runTests {} {
     cyberClose
     check {[trace info variable ::caseId] eq {} && $::caseId eq {}}
     check {![info exists ::injected]}
+    destroy .agents
+    check {[trace info variable ::selectionInfo] eq {} && [trace info variable ::attach] eq {}}
     update idletasks
     puts "Agent panel, Cyber and MCP OK, Tk [package provide Tk]"
     flush stdout

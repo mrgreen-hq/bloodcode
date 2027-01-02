@@ -11,45 +11,80 @@ namespace eval ::bcEditor {
 
 proc editor {w} {
     set ::bcEditor::host $w
-    frame $w -bg #111318
-    frame $w.bar -bg #17191f
-    canvas $w.bar.tabs -height 46 -width 1 -bg #17191f -bd 0 -highlightthickness 0 -xscrollincrement 14
+    frame $w -bg #10141c
+    frame $w.bar -bg #161b25
+    canvas $w.bar.tabs -height 46 -width 1 -bg #161b25 -bd 0 -highlightthickness 0 -xscrollincrement 14
     pack $w.bar.tabs -fill both -expand 1
-    bind $w.bar.tabs <Configure> {::bcEditor::headers}
+    bind $w.bar.tabs <Configure> {::bcEditor::revealTab}
     bind $w.bar.tabs <MouseWheel> {%W xview scroll [expr {%D > 0 ? -3 : 3}] units}
     bind $w.bar.tabs <Button-4> {%W xview scroll -3 units}
     bind $w.bar.tabs <Button-5> {%W xview scroll 3 units}
-    frame $w.body -bg #111318
+    # Keep the filename next to its folder even if the explorer is hidden.
+    # Pack the state and filename first so deep paths yield space on the left.
+    set path $w.bar.path
+    frame $path -bg #151923 -padx 14 -pady 6
+    label $path.state -font bcSmall -bg #151923 -padx 0
+    frame $path.trail -bg #151923
+    label $path.trail.folder -font bcSmall -bg #151923 -fg #9daec4 -anchor e -padx 0
+    label $path.trail.name -font bcSmall -bg #151923 -fg #dbe3f0 -anchor w -padx 0
+    pack $path.state -side right -padx {10 0}
+    pack $path.trail.name -side right
+    pack $path.trail.folder -side left
+    pack $path.trail -side left
+    pack $path -fill x
+    frame $w.body -bg #10141c
     pack $w.body -fill both -expand 1
     ::bcEditor::makeSearch $w
     set intro $w.body.intro
-    frame $intro -bg #111318
-    canvas $intro.logo -width 52 -height 58 -bg #111318 -bd 0 -highlightthickness 0
+    frame $intro -bg #10141c
+    canvas $intro.logo -width 52 -height 58 -bg #10141c -bd 0 -highlightthickness 0
     $intro.logo create polygon 26 1 26 1 48 28 48 42 39 53 26 57 13 53 4 42 4 28 \
-        -smooth 1 -fill #f0516b
+        -smooth 1 -fill #ff667d
     foreach x {21 31} d {-7 7} {
         $intro.logo create line $x 27 [expr {$x+$d}] 34 $x 41 -width 3 -fill white -joinstyle round
     }
-    label $intro.title -text BloodCode -font bcBold -fg #e7eaf0 -bg #111318
-    label $intro.subtitle -text "Abre un archivo para empezar" -font bcUI -fg #939daf -bg #111318
+    label $intro.title -text BloodCode -font bcBold -fg #e7edf6 -bg #10141c
+    label $intro.subtitle -text "Abre un archivo para empezar" -font bcUI -fg #9daec4 -bg #10141c
     pack $intro.logo
     pack $intro.title -pady {10 2}
     pack $intro.subtitle -pady {0 22}
     foreach {name title key action} {open "Buscar archivo" Ctrl+P {side files show} new "Crear archivo" Ctrl+N {emit new}} {
         set row $intro.$name
-        frame $row -bg #1e2129 -cursor hand2 -pady 9 -padx 14 -takefocus 1
-        label $row.text -text $title -anchor w -font bcUI -bg #1e2129 -fg #e7eaf0
-        label $row.key -text $key -font bcSmall -bg #1e2129 -fg #939daf
+        frame $row -bg #222a38 -cursor hand2 -pady 9 -padx 14 -takefocus 1
+        label $row.text -text $title -anchor w -font bcUI -bg #222a38 -fg #e7edf6
+        label $row.key -text $key -font bcSmall -bg #222a38 -fg #9daec4
         pack $row.key -side right -padx {42 0}
         pack $row.text -fill x -expand 1
         pack $row -fill x -pady 3
         foreach child [list $row $row.text $row.key] {bind $child <Button-1> $action}
         bind $row <Return> "$action; break"
         bind $row <Enter> [list $row.text configure -fg #6cdbb1]
-        bind $row <Leave> [list $row.text configure -fg #e7eaf0]
+        bind $row <Leave> [list $row.text configure -fg #e7edf6]
     }
     place $intro -relx .5 -rely .47 -anchor center
     return $w
+}
+
+proc ::bcEditor::pathBar {} {
+    variable host
+    variable current
+    variable doc
+    if {$current eq {}} return
+    set path $host.bar.path
+    set parts [split $doc($current,path) /]
+    set folder [join [lrange $parts 0 end-1] "  ›  "]
+    if {$folder ne ""} {append folder "  ›  "}
+    $path.trail.folder configure -text $folder
+    $path.trail.name configure -text [lindex $parts end]
+    if {$doc($current,external)} {
+        $path.state configure -text "Cambio externo" -fg #f4c279
+    } elseif {$doc($current,new)} {
+        $path.state configure -text "Nuevo" -fg #ff8295
+    } elseif {[$doc($current,t) edit modified]} {
+        $path.state configure -text "Sin guardar" -fg #ff8295
+    } else {
+        $path.state configure -text "Sin cambios" -fg #9daec4
+    }
 }
 
 proc ::bcEditor::headers {} {
@@ -59,14 +94,15 @@ proc ::bcEditor::headers {} {
     variable order
     set c $host.bar.tabs
     if {![winfo exists $c]} return
+    pathBar
     $c delete all
     set x 0
     set selected 0
     set right 0
     foreach id $order {
         set active [expr {$id eq $current}]
-        set bg [expr {$active ? "#111318" : "#17191f"}]
-        set fg [expr {$active ? "#e7eaf0" : "#939daf"}]
+        set bg [expr {$active ? "#10141c" : "#161b25"}]
+        set fg [expr {$active ? "#e7edf6" : "#9daec4"}]
         set name [lindex [split $doc($id,path) /] end]
         if {[string length $name] > 28} {set name "[string range $name 0 15]…[string range $name end-8 end]"}
         if {$doc($id,external)} {set name "! $name"; set fg #f4c279}
@@ -76,11 +112,11 @@ proc ::bcEditor::headers {} {
         set icon [::bcFiles::fileIcon $c $doc($id,path) [expr {$x+20}] 23]
         $c addtag $label withtag $icon
         $c create text [expr {$x+36}] 23 -text $name -anchor w -font bcUI -fill $fg -tags $label
-        $c create line $end 0 $end 46 -fill #2b303a
+        $c create line $end 0 $end 46 -fill #2e3748
         if {$active} {
+            $c create rectangle $x 0 $end 3 -outline {} -fill #ff667d -tags $label
             set selected $x
             set right $end
-            $c create line $x 45 $end 45 -width 2 -fill #ff667d -tags $label
         }
         set center [expr {$end-18}]
         set close close$id
@@ -90,7 +126,7 @@ proc ::bcEditor::headers {} {
         } else {
             foreach y {19 27} {
                 $c create line [expr {$center-4}] $y [expr {$center+4}] [expr {46-$y}] \
-                    -fill #939daf -width 1.5 -tags $close
+                    -fill #9daec4 -width 1.5 -tags $close
             }
         }
         $c bind $label <Button-1> [list emit select $id]
@@ -101,6 +137,17 @@ proc ::bcEditor::headers {} {
         set x $end
     }
     $c configure -scrollregion [list 0 0 $x 46]
+    variable tabRange
+    set tabRange [list $selected $right $x]
+    revealTab
+}
+
+proc ::bcEditor::revealTab {} {
+    variable host
+    variable tabRange
+    if {![info exists tabRange]} return
+    lassign $tabRange selected right x
+    set c $host.bar.tabs
     if {$x <= [winfo width $c]} return
     if {$selected < [$c canvasx 0]} {
         $c xview moveto [expr {double($selected)/$x}]
@@ -115,16 +162,16 @@ proc docAdd {id relative text} {
     variable ::bcEditor::order
     if {![regexp {^[0-9]+$} $id] || [info exists doc($id,t)]} return
     set view $host.body.d$id
-    frame $view -bg #111318
+    frame $view -bg #10141c
     set t $view.text
     set doc($id,t) $t
     set doc($id,path) $relative
     lappend order $id
-    canvas $view.lines -bg #111318 -width 54 -height 1 -highlightthickness 0 -bd 0
+    canvas $view.lines -bg #10141c -width 54 -height 1 -highlightthickness 0 -bd 0
     ttk::scrollbar $view.y -orient vertical -command [list $t yview]
     ttk::scrollbar $view.x -orient horizontal -command [list $t xview]
     text $t -wrap none -font bcMono -width 1 -height 1 -bd 0 -highlightthickness 0 \
-        -insertbackground #ff667d -insertwidth 2 -bg #111318 -fg #e7eaf0 -selectbackground #384861 \
+        -insertbackground #ff667d -insertwidth 2 -bg #10141c -fg #e7edf6 -selectbackground #354d68 \
         -selectforeground white -padx 12 -pady 12 -spacing1 1 -spacing3 1 -tabs [font measure bcMono "    "] \
         -undo 1 -maxundo 1000 -autoseparators 1 -exportselection 0 \
         -yscrollcommand [list ::bcEditor::scrolled $id $view.y] -xscrollcommand [list ::bcEditor::scrollbar $view.x]
@@ -132,15 +179,17 @@ proc docAdd {id relative text} {
     grid $view.x -row 1 -column 1 -sticky ew
     grid columnconfigure $view 1 -weight 1
     grid rowconfigure $view 0 -weight 1
-    $t tag configure activeLine -background #1b1f28
-    foreach ink {1 2 3 4 5 6 7} color {#8893a5 #6cdbb1 #ff7187 #80baff #c5a7ff #efbc77 #63c8d9} {
+    $t tag configure activeLine -background #1a2533
+    foreach ink {1 2 3 4 5 6 7} color {#9daec4 #6cdbb1 #ff7187 #80baff #c5a7ff #efbc77 #63c8d9} {
         $t tag configure ink$ink -foreground $color
     }
     $t tag raise sel
-    foreach event {<Configure> <KeyPress> <<Paste>> <<Cut>> <<Clear>>} {
-        bind $t $event [list ::bcEditor::queue $id 1]
+    bind $t <KeyPress> [list ::bcEditor::key $id %K]
+    bind $t <Configure> [list ::bcEditor::queue $id 1]
+    foreach event {<<Paste>> <<Cut>> <<Clear>>} {
+        bind $t $event [list ::bcEditor::editing $id]
     }
-    foreach event {<ButtonRelease-1> <KeyRelease> <FocusIn>} {
+    foreach event {<ButtonRelease-1> <KeyRelease> <FocusIn> <<Selection>>} {
         bind $t $event [list ::bcEditor::queue $id 0]
     }
     bind $t <<Modified>> [list ::bcEditor::modified $id]
@@ -192,6 +241,7 @@ proc docClose {id} {
     set i [lsearch -exact $order $id]
     if {$i < 0} return
     set order [lreplace $order $i $i]
+    after cancel [list ::bcEditor::checkSaved $id]
     destroy $host.body.d$id
     array unset doc "$id,*"
     if {$current ne $id} {::bcEditor::headers; return}
@@ -201,6 +251,7 @@ proc docClose {id} {
     } else {
         pack forget $host.bar $host.search $host.goto
         set ::position {}
+        set ::selectionInfo {}
         place $host.body.intro -relx .5 -rely .47 -anchor center
     }
 }
@@ -219,9 +270,12 @@ proc docLoad {id text} {
     $t yview moveto 0
     $t xview moveto 0
     set doc($id,base) $text
+    set doc($id,last) [$t index end-1c]
     set doc($id,external) 0
     set doc($id,new) 0
     set doc($id,visible) {}
+    set doc($id,margin) {}
+    set doc($id,line) 0
     set doc($id,loading) 0
     ::bcEditor::modified $id
 }
@@ -248,6 +302,7 @@ proc docDirty {id} {
 proc docSaved {id} {
     variable ::bcEditor::doc
     set doc($id,base) [docText $id]
+    set doc($id,last) [$doc($id,t) index end-1c]
     set doc($id,new) 0
     set doc($id,external) 0
     $doc($id,t) edit separator
@@ -270,7 +325,7 @@ proc ::bcEditor::history {direction} {
     set t $doc($current,t)
     if {[catch {$t edit $direction}]} return
     $t see insert
-    queue $current 1
+    editing $current
 }
 proc docUndo {} {::bcEditor::history undo}
 proc docRedo {} {::bcEditor::history redo}
@@ -283,9 +338,33 @@ proc ::bcEditor::modified {id} {
     headers
     queue $id 1
 }
+# A manual reversal can leave Tk's modified bit set. Compare only after
+# typing stops, and skip reading the buffer when its end has moved.
+proc ::bcEditor::checkSaved {id} {
+    variable doc
+    set t $doc($id,t)
+    if {[$t edit modified] && [$t index end-1c] eq $doc($id,last) && ![docDirty $id]} {
+        $t edit modified 0
+    }
+}
+proc ::bcEditor::editing {id} {
+    set verify [list ::bcEditor::checkSaved $id]
+    after cancel $verify
+    after 350 $verify
+    queue $id 1
+}
+proc ::bcEditor::key {id key} {
+    # Navigation updates the caret. A changed viewport schedules its own
+    # highlight request through scrolled, even for Page Up/Down.
+    if {$key in {Left Right Up Down Home End Prior Next Shift_L Shift_R Control_L Control_R}} {
+        queue $id 0
+    } else {
+        editing $id
+    }
+}
 proc ::bcEditor::scrollbar {bar first last} {
     if {$first <= 0.0 && $last >= 1.0} {
-        grid remove $bar
+        if {[winfo manager $bar] ne {}} {grid remove $bar}
     } else {
         if {[winfo manager $bar] eq ""} {grid $bar}
         $bar set $first $last
@@ -320,23 +399,49 @@ proc ::bcEditor::lines {} {
     set gutter [winfo parent $t].lines
     lassign [split [$t index insert] .] line col
     set ::position "Ln $line   Col [expr {$col+1}]"
-    $t tag remove activeLine 1.0 end
-    $t tag add activeLine "$line.0" "$line.end + 1c"
+    set selection {}
+    if {[llength [$t tag ranges sel]] && [$t compare sel.first < end-1c]} {
+        set end [expr {[$t compare sel.last > end-1c] ? "end-1c" : "sel.last"}]
+        set a [lindex [split [$t index sel.first] .] 0]
+        set b [lindex [split [$t index "$end - 1c"] .] 0]
+        set selection [expr {$a == $b ? "1 línea" : "[expr {$b-$a+1}] líneas"}]
+    }
+    if {![info exists ::selectionInfo] || $selection ne $::selectionInfo} {set ::selectionInfo $selection}
+    set stop [$t index "$line.end + 1c"]
+    if {[$t tag ranges activeLine] ne [list $line.0 $stop]} {
+        $t tag remove activeLine 1.0 end
+        $t tag add activeLine $line.0 $stop
+    }
     set last [lindex [split [$t index end-1c] .] 0]
     set width [expr {max(52, [font measure bcMono $last]+24)}]
     if {[$gutter cget -width] != $width} {$gutter configure -width $width}
-    $gutter delete all
     set first [lindex [split [$t index @0,0] .] 0]
     set bottom [winfo height $t]
+    # With wrap disabled and a single font the visible rows are determined
+    # by the first line, its pixel offset and the viewport. Moving the caret
+    # alone should never allocate another canvas item.
+    set old $doc($current,line)
+    set doc($current,line) $line
+    set layout [list $first [lindex [$t dlineinfo $first.0] 1] $bottom $last $width]
+    if {$layout eq $doc($current,margin)} {
+        if {$line != $old} {
+            $gutter itemconfigure line$old -fill #8797af
+            $gutter itemconfigure line$line -fill #6cdbb1
+        }
+        return
+    }
+    set doc($current,margin) $layout
+    $gutter delete all
+    set ascent [font metrics bcMono -ascent]
     for {set n $first} {$n <= $last} {incr n} {
         set box [$t dlineinfo $n.0]
         if {$box eq {}} break
         lassign $box x y w h baseline
         if {$y >= $bottom} break
-        $gutter create text [expr {$width-10}] [expr {$y+$baseline-[font metrics bcMono -ascent]}] \
-            -text $n -font bcMono -anchor ne -fill [expr {$n == $line ? "#6cdbb1" : "#758195"}]
+        $gutter create text [expr {$width-10}] [expr {$y+$baseline-$ascent}] \
+            -text $n -font bcMono -anchor ne -tags line$n -fill [expr {$n == $line ? "#6cdbb1" : "#8797af"}]
     }
-    $gutter create line [expr {$width-1}] 0 [expr {$width-1}] $bottom -fill #232832
+    $gutter create line [expr {$width-1}] 0 [expr {$width-1}] $bottom -fill #263043
 }
 
 # UTF-16 offsets refer to exactly this slice. Bound the amount sent to the
@@ -383,7 +488,7 @@ proc docTints {id data} {
 
 proc ::bcEditor::makeSearch {w} {
     foreach panel {search goto} {
-        frame $w.$panel -bg #17191f -padx 10 -pady 5
+        frame $w.$panel -bg #161b25 -padx 10 -pady 5
         grid columnconfigure $w.$panel 1 -weight 1
     }
     foreach {p n key title action command} {
@@ -392,23 +497,58 @@ proc ::bcEditor::makeSearch {w} {
         goto 0 line Línea Ir ::bcEditor::go
     } {
         set f $w.$p
-        label $f.label$n -text $title -bg #17191f -fg #939daf -font bcSmall -anchor w
-        entry $f.$key -width 6 -font bcUI -fg #e7eaf0 -bg #111318 -insertbackground #ff667d \
-            -highlightbackground #2b303a -highlightcolor #6cdbb1 -highlightthickness 1 \
+        label $f.label$n -text $title -bg #161b25 -fg #9daec4 -font bcSmall -anchor w
+        entry $f.$key -width 6 -font bcUI -fg #e7edf6 -bg #10141c -insertbackground #ff667d \
+            -highlightbackground #2e3748 -highlightcolor #6cdbb1 -highlightthickness 1 \
             -relief flat -bd 3 -exportselection 0
         ttk::button $f.run$n -text $action -command $command
         grid $f.label$n -row $n -column 0 -sticky ew -padx {0 8}
         grid $f.$key -row $n -column 1 -sticky ew -pady 3
         grid $f.run$n -row $n -column 2 -sticky ew -padx 6
         bind $f.$key <Return> "$command; break"
-        bind $f.$key <Escape> {::bcEditor::hideSearch; break}
+        if {$p eq "search"} {bind $f.$key <Shift-Return> {docNext 1; break}}
     }
     foreach p {search goto} {
         ttk::button $w.$p.dismiss -text "×" -width 2 -command ::bcEditor::hideSearch
         grid $w.$p.dismiss -row 0 -column 3 -sticky ew
     }
     ttk::checkbutton $w.search.case -text Aa -variable ::bcEditor::matchCase
-    grid $w.search.case -row 1 -column 3
+    ttk::button $w.search.prev -text Anterior -command {docNext 1} -width 0
+    $w.search.run0 configure -width 0
+    $w.search.run1 configure -width 0
+    foreach panel {search goto} {
+        foreach child [winfo children $w.$panel] {
+            bind $child <Escape> {::bcEditor::hideSearch; break}
+        }
+    }
+    bind $w.search <Configure> {::bcEditor::layoutSearch %W %w}
+    layoutSearch $w.search 500
+}
+
+proc ::bcEditor::layoutSearch {f width} {
+    # On a narrow split move the actions below both inputs. Leave labels,
+    # focus order and the close button accessible down to a 260 px column.
+    set compact [expr {$width < 420}]
+    if {[grid info $f.prev] ne {} && ([dict get [grid info $f.prev] -row] == 2) == $compact} return
+    set style [expr {$compact ? "Compact.TButton" : "TButton"}]
+    foreach button {prev run0 run1} {$f.$button configure -style $style}
+    if {$compact} {
+        grid $f.query -columnspan 2
+        grid $f.replace -columnspan 2
+        grid $f.dismiss -column 3
+        grid $f.case -row 1 -column 3
+        grid $f.prev -row 2 -column 0 -sticky ew -padx 1
+        grid $f.run0 -row 2 -column 1 -sticky ew -padx 1
+        grid $f.run1 -row 2 -column 2 -columnspan 2 -sticky ew -padx 1
+    } else {
+        grid $f.query -columnspan 1
+        grid $f.replace -columnspan 1
+        grid $f.dismiss -column 4
+        grid $f.case -row 1 -column 4
+        grid $f.prev -row 0 -column 2 -sticky ew -padx {6 0}
+        grid $f.run0 -row 0 -column 3 -sticky ew -padx 6
+        grid $f.run1 -row 1 -column 2 -columnspan 2 -sticky ew -padx 6
+    }
 }
 
 proc ::bcEditor::hideSearch {} {
@@ -442,20 +582,22 @@ proc docFind {} {
     ::bcEditor::openBar search query $value
 }
 
-proc docNext {} {
+proc docNext {{backward 0}} {
     set id $::bcEditor::current
     if {$id eq {}} return
     set t $::bcEditor::doc($id,t)
     set needle [$::bcEditor::host.search.query get]
     if {$needle eq {}} {docFind; return}
     set at insert
-    if {[llength [$t tag ranges sel]]} {set at sel.last}
+    if {[llength [$t tag ranges sel]]} {set at [expr {$backward ? "sel.first" : "sel.last"}]}
     set options [list -exact -count length]
+    if {$backward} {lappend options -backwards}
     if {!$::bcEditor::matchCase} {lappend options -nocase}
     set match [$t search {*}$options -- $needle $at]
     if {$match eq {}} {set ::status "Sin coincidencias"; return}
     $t tag remove sel 1.0 end
     $t tag add sel $match "$match + $length chars"
+    set ::status "Coincidencia en la línea [lindex [split $match .] 0]"
     $t mark set insert "$match + $length chars"
     $t see insert
     ::bcEditor::queue $id 0
@@ -476,7 +618,7 @@ proc ::bcEditor::replaceOne {} {
     $t replace sel.first sel.last [$host.search.replace get]
     $t edit separator
     $t tag remove sel 1.0 end
-    queue $current 1
+    editing $current
     docNext
 }
 

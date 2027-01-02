@@ -1,5 +1,11 @@
 # Historial de BloodCode
 
+## Sin publicar
+
+- [Windows y Linux](docs/desktop.md#orientarse-en-la-ventana) muestran la ruta y el estado del documento, la selección que se adjuntará y una búsqueda en ambos sentidos. El explorador y el margen reutilizan las filas visibles al mover el puntero o el cursor.
+- [macOS](docs/macos.md#orientarse-en-la-ventana) destaca el foco del teclado, la línea activa y el cliente seleccionado. El navegador reutiliza los controles al recorrer una página y el margen se ajusta al zoom.
+- [Recorrido visual de las tres ediciones](README.md#prueba-con-una-función) con el proyecto Centinela, pruebas y dos alertas ficticias.
+
 ## [0.7.0](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.7.0) · Preliminar · 2027-01-01 UTC
 
 - Migración de Windows y Linux de Java a Blood con una vista Tcl/Tk 8.6. Se conservan AppKit en macOS y el contrato de agentes y MCP en los tres sistemas.

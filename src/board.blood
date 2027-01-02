@@ -1,6 +1,5 @@
 namespace bloodcode
 
-const MINT:u64 = 0x75DCBC
 const VIOLET:u64 = 0xC3A2FF
 struct Board {
     kind:u64=0, strip:u64=0, pane:u64=0, sheet:u64=0, w:f64=0.0,h:f64=0.0,
@@ -31,7 +30,7 @@ fn view_tabs(s:State) needs {Mac} {
     for i in 0..3u64 {
         let x = 66.0*i.to_f64()
         let on = s.board.kind==i
-        let mark = if on {0x292D38u64} else {BASE}
+        let mark = if on {RAISED} else {BASE}
         let _ = pill(bar,s.ui.inbox,220+i,rect(x,1.0,63.0,24.0),titles[i],mark,if on {inks[i]} else {FAINT})
     }
 }

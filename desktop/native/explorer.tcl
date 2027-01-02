@@ -18,15 +18,15 @@ namespace eval ::bcFiles {
 
 proc explorer {w} {
     set ::bcFiles::pane $w
-    frame $w -width 224 -background #17191f
+    frame $w -width 224 -background #161b25
     pack propagate $w 0
-    frame $w.head -background #17191f -height 46
+    frame $w.head -background #161b25 -height 46
     pack propagate $w.head 0
-    label $w.head.title -text Explorador -font bcBold -background #17191f -foreground #e7eaf0 -padx 0
+    label $w.head.title -text Explorador -font bcBold -background #161b25 -foreground #e7edf6 -padx 0
     pack $w.head.title -side left -padx 14
     foreach {action gap} {refresh {0 10} new {0 0}} {
         set c $w.head.$action
-        canvas $c -width 26 -height 26 -background #17191f -highlightthickness 0 -takefocus 1 -cursor hand2
+        canvas $c -width 26 -height 26 -background #161b25 -highlightthickness 0 -takefocus 1 -cursor hand2
         if {$action eq "new"} {
             $c create line 7 13 19 13 -fill #adb7c6 -width 2
             $c create line 13 7 13 19 -fill #adb7c6 -width 2
@@ -34,27 +34,27 @@ proc explorer {w} {
             $c create arc 7 7 19 19 -style arc -outline #adb7c6 -width 2 -start 60 -extent 290
             $c create polygon 14 5 20 8 15 11 -fill #adb7c6
         }
-        bind $c <Enter> {%W configure -background #2b303a}
-        bind $c <Leave> {%W configure -background #17191f}
-        bind $c <FocusIn> {%W configure -background #2b303a}
-        bind $c <FocusOut> {%W configure -background #17191f}
+        bind $c <Enter> {%W configure -background #2e3748}
+        bind $c <Leave> {%W configure -background #161b25}
+        bind $c <FocusIn> {%W configure -background #2e3748}
+        bind $c <FocusOut> {%W configure -background #161b25}
         foreach event {<Button-1> <Return> <space>} {bind $c $event [list emit $action]}
         pack $c -side right -padx $gap
     }
     pack $w.head -side top -fill x
 
-    frame $w.search -background #2b303a -height 32
+    frame $w.search -background #2e3748 -height 32
     pack propagate $w.search 0
     set s $w.search.field
-    frame $s -background #111318
-    canvas $s.glass -height 24 -width 29 -background #111318 -highlightthickness 0
-    $s.glass create oval 8 6 17 15 -outline #939daf -width 1
-    $s.glass create line 16 14 21 19 -width 2 -fill #939daf
-    label $s.key -text Ctrl+P -font bcSmall -foreground #939daf -background #111318 -padx 7
-    entry $s.input -textvariable ::bcFiles::query -background #111318 -foreground #e7eaf0 \
-        -insertbackground #6cdbb1 -selectbackground #37445a -selectforeground #e7eaf0 \
+    frame $s -background #10141c
+    canvas $s.glass -height 24 -width 29 -background #10141c -highlightthickness 0
+    $s.glass create oval 8 6 17 15 -outline #9daec4 -width 1
+    $s.glass create line 16 14 21 19 -width 2 -fill #9daec4
+    label $s.key -text Ctrl+P -font bcSmall -foreground #9daec4 -background #10141c -padx 4
+    entry $s.input -textvariable ::bcFiles::query -background #10141c -foreground #e7edf6 \
+        -insertbackground #6cdbb1 -selectbackground #354d68 -selectforeground #e7edf6 \
         -relief flat -borderwidth 0 -highlightthickness 0 -width 1 -font bcUI
-    label $s.hint -text "Buscar archivo" -font bcUI -background #111318 -foreground #939daf -padx 0
+    label $s.hint -text "Buscar archivo" -font bcSmall -background #10141c -foreground #9daec4 -padx 0
     foreach part {glass hint key} {bind $s.$part <Button-1> {focusFiles}}
     bind $s.input <FocusIn> {::bcFiles::inputStyle}
     bind $s.input <FocusOut> {::bcFiles::inputStyle}
@@ -64,18 +64,16 @@ proc explorer {w} {
     pack $s -fill both -expand 1 -padx 1 -pady 1
     pack $w.search -side top -fill x -padx 14 -pady {0 10}
 
-    label $w.count -font bcSmall -text "Leyendo proyecto…" -foreground #939daf \
-        -anchor w -padx 14 -pady 8 -background #17191f
+    label $w.count -font bcSmall -text "Leyendo proyecto…" -foreground #9daec4 \
+        -anchor w -padx 14 -pady 8 -background #161b25
     pack $w.count -side bottom -fill x
-    frame $w.line -background #2b303a -height 1
+    frame $w.line -background #2e3748 -height 1
     pack $w.line -side bottom -fill x
 
     set c $w.list
-    canvas $c -background #17191f -highlightthickness 0 -takefocus 1
+    canvas $c -background #161b25 -highlightthickness 0 -takefocus 1
     pack $c -fill both -expand 1
     bind $c <Configure> {::bcFiles::redraw}
-    bind $c <FocusIn> {::bcFiles::redraw}
-    bind $c <FocusOut> {::bcFiles::redraw}
     bind $c <Motion> {::bcFiles::rollover %x %y}
     bind $c <Leave> {::bcFiles::rollover -1 -1}
     bind $c <ButtonPress-1> {::bcFiles::click %x %y}
@@ -121,11 +119,12 @@ proc ::bcFiles::inputStyle {} {
     variable query
     set s $pane.search.field
     set focused [expr {[focus] eq "$s.input"}]
-    $pane.search configure -background [expr {$focused ? "#6cdbb1" : "#2b303a"}]
+    $pane.search configure -background [expr {$focused ? "#6cdbb1" : "#2e3748"}]
     if {!$focused && $query eq ""} {
         place $s.hint -in $s.input -x 0 -rely 0.5 -anchor w
-        if {[winfo width $s] >= 183} {
+        if {[winfo width $s] >= [winfo reqwidth $s.glass]+[winfo reqwidth $s.hint]+[winfo reqwidth $s.key]+6} {
             place $s.key -relx 1 -rely 0.5 -anchor e
+            raise $s.key
             return
         }
     } else {
@@ -268,8 +267,25 @@ proc ::bcFiles::rollover {x y} {
     variable height
     variable first
     variable hover
-    set i [expr {$x < 0 || $x > [winfo width $pane.list]-9 ? -1 : $first+$y/$height}]
-    if {$hover != $i} {set hover $i; redraw}
+    set i [expr {$x < 0 || $y < 0 || $x > [winfo width $pane.list]-9 ? -1 : $first+$y/$height}]
+    if {$hover != $i} {set hover $i; hoverRow}
+}
+
+# Reuse a single highlight below the text and selection, even on a long tree.
+proc ::bcFiles::hoverRow {} {
+    variable pane
+    variable first
+    variable hover
+    variable height
+    variable rows
+    set c $pane.list
+    if {$hover < $first || $hover >= [llength $rows]} {
+        $c itemconfigure hover -state hidden
+        return
+    }
+    set top [expr {($hover-$first)*$height}]
+    $c coords hover 6 [expr {$top+1}] [expr {[winfo width $c]-7}] [expr {$top+$height-1}]
+    $c itemconfigure hover -state normal
 }
 
 proc ::bcFiles::click {x y} {
@@ -320,7 +336,7 @@ proc ::bcFiles::fileIcon {c path x y} {
         sh - ps1 {set icon ">_"; set ink #6cdbb1}
         yml - yaml - toml {set icon Y; set ink #bd9fec}
         blood {set icon B; set ink #ff667d}
-        default {set icon "≡"; set ink #939daf}
+        default {set icon "≡"; set ink #9daec4}
     }
     return [$c create text $x $y -font bcSmall -text $icon -fill $ink]
 }
@@ -334,7 +350,7 @@ proc ::bcFiles::folderIcon {c x y expanded} {
     }
     $c create polygon 6 -5 11 -5 13 -3 20 -3 20 5 6 5 -fill $color -tags icon
     if {$expanded} {
-        $c create polygon 6 5 9 -1 23 -1 20 5 -fill $color -outline #17191f -tags icon
+        $c create polygon 6 5 9 -1 23 -1 20 5 -fill $color -outline #161b25 -tags icon
     }
     $c move icon $x $y
     $c dtag icon
@@ -351,7 +367,6 @@ proc ::bcFiles::draw {} {
     variable rows
     variable active
     variable first
-    variable hover
     variable selected
     variable height
     set painting {}
@@ -363,9 +378,11 @@ proc ::bcFiles::draw {} {
     $c delete all
     if {!$n} {
         set note [expr {$height == 28 ? "Sin archivos visibles" : "Sin resultados"}]
-        $c create text 14 14 -anchor w -font bcUI -fill #939daf -text $note
+        $c create text 14 14 -anchor w -font bcUI -fill #9daec4 -text $note
         return
     }
+    $c create rectangle 0 0 0 0 -tags hover -fill #202836 -outline {}
+    hoverRow
     set end [expr {min($n,$first+[page]+1)}]
     for {set i $first} {$i < $end} {incr i} {
         lassign [lindex $rows $i] path depth folder expanded
@@ -374,13 +391,17 @@ proc ::bcFiles::draw {} {
         set x [expr {min(22+14*$depth,max(22,$w-110))}]
         set color #c2cad8
         set current [expr {$path eq $active && !$folder}]
-        if {$current || $i == $selected || $i == $hover} {
-            set bg [expr {$current ? "#2c3240" : "#212631"}]
+        if {$current || $i == $selected} {
+            set bg [expr {$current ? "#293649" : "#222a38"}]
             $c create rectangle 6 [expr {$top+1}] [expr {$w-7}] [expr {$top+$height-1}] -fill $bg -outline {}
             if {$current} {
                 $c create rectangle 6 [expr {$top+5}] 8 [expr {$top+$height-5}] -outline {} -fill #ff667d
             }
-            set color #e7eaf0
+            set color #e7edf6
+        }
+        if {$depth > 0 && $height == 28} {
+            set guide [expr {$x-16}]
+            $c create line $guide $top $guide [expr {$top+$height}] -fill #354154
         }
         set split [string last / $path]
         set name [string range $path [expr {$split+1}] end]
@@ -392,13 +413,13 @@ proc ::bcFiles::draw {} {
             if {$height > 28 && $split > 0} {
                 incr y -8
                 $c create text [expr {$x+16}] [expr {$y+17}] -anchor w -font bcSmall \
-                    -text [string range $path 0 [expr {$split-1}]] -fill #939daf
+                    -text [string range $path 0 [expr {$split-1}]] -fill #9daec4
             }
         }
         $c create text [expr {$x+16}] $y -anchor w -font bcUI -text $name -fill $color
     }
     # Reserve the right edge so long names cannot obscure the scroll thumb.
-    $c create rectangle [expr {$w-7}] 0 $w $h -fill #17191f -outline {}
+    $c create rectangle [expr {$w-7}] 0 $w $h -fill #161b25 -outline {}
     if {$n > [page]} {
         set thumb [expr {max(24,$h*[page]/$n)}]
         set top [expr {($h-$thumb)*$first/($n-[page])}]
