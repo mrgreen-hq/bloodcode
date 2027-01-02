@@ -1,6 +1,6 @@
 # Centinela
 
-Proyecto de práctica para [BloodCode](../../../README.md#prueba-con-una-función). Abre `centinela` como carpeta del editor. Sigue la función [prioridad](src/alertas.py) hasta [el informe](src/informe.py) y compara los resultados con [las pruebas](tests/test_prioridad.py).
+Proyecto de práctica para [BloodCode](../../../README.md#recorrido-visual). Abre `centinela` como carpeta del editor. Sigue la función [prioridad](src/alertas.py) hasta [el informe](src/informe.py) y compara los resultados con [las pruebas](tests/test_prioridad.py).
 
 Para ejecutar el ejemplo, usa Python 3.9 o posterior en una terminal dentro de esta carpeta. Solo necesitas la biblioteca estándar.
 

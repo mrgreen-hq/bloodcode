@@ -25,6 +25,16 @@ Para trabajar sin instalar Claude Code abre **Entorno → MrGreen** con **⇧⌘
 
 La integración forma parte del adaptador de Claude Code en BloodCode. No modifica la configuración global de Claude. [Rutas, privacidad y pruebas](mrgreen.md) · [Catálogo de MrGreen](https://docs.mrgreen.sh/#models)
 
+## Verificar la descarga
+
+Antes de abrir el paquete, entra en la carpeta de descarga desde Terminal y ejecuta este comando para la versión 0.7.0.
+
+```sh
+shasum -a 256 BloodCode-0.7.0-macos-arm64.zip
+```
+
+Compara la suma completa con la línea de ese mismo archivo en [SHA256SUMS](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/SHA256SUMS). Si difieren, descarta la descarga.
+
 ## Primeros pasos
 
 1. Descomprime el ZIP para arm64 y abre **BloodCode.app**. Si prefieres, mueve la aplicación a Aplicaciones. La firma es local ad hoc, sin notarización de Apple. Si macOS no acepta la descarga, puedes [compilar el código fuente](#compilar-y-probar) del repositorio.

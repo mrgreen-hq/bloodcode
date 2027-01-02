@@ -7,54 +7,80 @@
   <a href="https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.7.0"><img alt="Versión preliminar 0.7.0" src="https://img.shields.io/badge/preliminar-v0.7.0-ff758b?labelColor=282d3d"></a>
   <a href="LICENSE"><img alt="Licencia de uso personal" src="https://img.shields.io/badge/licencia-uso_personal-7edac2?labelColor=282d3d"></a>
 </p>
+<p align="center">
+  <a href="#recorrido-visual"><strong>Recorrido visual</strong></a> ·
+  <a href="#windows">Windows</a> ·
+  <a href="#macos">macOS</a> ·
+  <a href="#linux">Linux</a> ·
+  <a href="#atajos">Atajos</a>
+</p>
 
-**BloodCode es un editor de código escrito en Blood para Windows, macOS y Linux.** Abre una carpeta, busca una función y comprueba dónde se usa. Puedes trabajar sin conexión. Si quieres una segunda opinión, prepara una consulta y revisa el texto, el destino y los permisos antes de enviarla.
+**BloodCode es un editor de código con agentes de IA opcionales.** Trabaja sin conexión, selecciona una función y pide a un agente que la explique, revise o proponga pruebas. Antes de enviar la tarea puedes revisar el texto, el destino y los permisos.
 
-[Descargas](#descargas) · [Windows](#windows) · [macOS](#macos) · [Linux](#linux) · [Atajos](#atajos) · [MrGreen Cyber](#mrgreen-cyber) · [Modelos](#modelos-de-mrgreen) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
+[Descargar](#descargas) · [MrGreen Cyber](#mrgreen-cyber) · [Primeros pasos](#prueba-con-una-función) · [Modelos](#modelos-de-mrgreen) · [Cambios](CHANGELOG.md) · [Contribuir](CONTRIBUTING.md) · [Seguridad](SECURITY.md)
 
 ## Descargas
+<p>
+  Instalación y verificación en
+  <a href="docs/desktop.md#windows">Windows</a> ·
+  <a href="docs/macos.md#verificar-la-descarga">macOS</a> ·
+  <a href="docs/desktop.md#linux">Linux</a>
+</p>
 
-[**0.7.0 preliminar**](https://github.com/mrgreen-hq/bloodcode/releases/tag/v0.7.0) · [Notas de versión](docs/releases/0.7.0.md) · [Sumas SHA-256](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/SHA256SUMS) · [Historial](CHANGELOG.md)
+**0.7.0 · Versión preliminar.** Elige tu plataforma y extrae el paquete completo. Windows y Linux estrenan una interfaz ligera con paneles ajustables y código nativo en Blood. Puedes usar el editor sin instalar ninguna herramienta de IA.
 
-| Sistema | Paquete | Requisitos e inicio |
+| Sistema | Paquete | Cómo iniciar |
 | --- | --- | --- |
-| [Windows x64](docs/desktop.md#windows) | [Descargar ZIP](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/BloodCode-0.7.0-windows-x64.zip) | Visual C++ x64. Incluye Tcl/Tk. Abre `BloodCode\BloodCode.exe`. |
-| [macOS 15 o posterior](docs/macos.md) | [Descargar ZIP](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/BloodCode-0.7.0-macos-arm64.zip) | Apple Silicon. Abre `BloodCode.app`. |
-| [Linux x64](docs/desktop.md#linux) | [Descargar tar.gz](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/BloodCode-0.7.0-linux-x64.tar.gz) | Tk 8.6 y X11 o XWayland. Ejecuta `./BloodCode/bloodcode`. |
+| Windows x64 · Visual C++ x64 | [Descargar ZIP](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/BloodCode-0.7.0-windows-x64.zip) | Extraer todo y abrir `BloodCode\BloodCode.exe` |
+| Linux x64 · Tk 8.6 | [Descargar tar.gz](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/BloodCode-0.7.0-linux-x64.tar.gz) | Extraer y ejecutar `./BloodCode/bloodcode` |
+| macOS 15+ · Apple Silicon | [Descargar ZIP](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/BloodCode-0.7.0-macos-arm64.zip) | Abrir `BloodCode.app` |
 
-Comprueba la suma SHA-256 y extrae el paquete completo en una carpeta nueva. La aplicación de macOS tiene firma local sin notarización. El ejecutable de Windows carece de firma de editor. También puedes [compilar desde el código fuente](CONTRIBUTING.md#compilar-y-probar).
+En Debian o Ubuntu instala `sudo apt install libtk8.6 fonts-dejavu-core xdg-utils curl`. El ZIP de Windows incluye Tcl/Tk. Si vienes de 0.6.1, usa una carpeta nueva y [actualiza la configuración MCP](docs/security-harness.md#conectar-un-cliente-de-agentes-por-mcp) con la ruta del ejecutable.
 
-<details>
-<summary>Verificar el archivo y preparar el primer arranque</summary>
+Compara tu descarga con [SHA256SUMS](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/SHA256SUMS) antes de abrirla. La aplicación de macOS tiene firma local sin notarización y el ejecutable de Windows carece de firma de editor. Si el sistema bloquea la aplicación, puedes [compilar desde el código fuente](CONTRIBUTING.md#compilar-y-probar).
 
-Desde la carpeta de descarga, ejecuta la línea de tu sistema. Compara el resultado con el valor del mismo archivo en [SHA256SUMS](https://github.com/mrgreen-hq/bloodcode/releases/download/v0.7.0/SHA256SUMS). Si difieren, descarta la descarga.
+![BloodCode 0.7.0 en Linux con el proyecto de ejemplo Centinela, una función seleccionada y la tarea preparada para el agente](docs/assets/desktop.png)
 
-```powershell
-# Windows · PowerShell
-Get-FileHash .\BloodCode-0.7.0-windows-x64.zip -Algorithm SHA256
-```
+**Gana espacio para el código.** En Windows y Linux arrastra los separadores para ajustar los paneles. **Ctrl+B** alterna el explorador y **Ctrl+J** el panel de agentes. **Ctrl+L** lleva el cursor a la tarea. El explorador guarda un índice de nombres, y el resaltado se limita a la parte visible del documento.
 
-```sh
-# macOS
-shasum -a 256 BloodCode-0.7.0-macos-arm64.zip
+## MrGreen Cyber
 
-# Linux
-sha256sum BloodCode-0.7.0-linux-x64.tar.gz
-```
+Abre **Agentes → MrGreen Cyber…** y elige **Triaje**, **Cronología** o **Remediación**. Puedes empezar con una guía sin datos o seleccionar una exportación JSON de Wazuh, Elastic Security o Microsoft Sentinel. BloodCode calcula los totales en tu equipo. El borrador incluye la tarea, la plataforma, la referencia opcional y los recuentos por gravedad. Tú decides si lo envías al agente.
 
-En Debian o Ubuntu puedes instalar las dependencias con `sudo apt install libtk8.6 fonts-dejavu-core xdg-utils curl`. En Windows conserva las DLL y la carpeta `lib` junto al ejecutable. Si migras desde 0.6.1, [actualiza la configuración MCP](docs/security-harness.md#conectar-un-cliente-de-agentes-por-mcp) con la ruta del nuevo ejecutable.
+<p align="center">
+  <img src="docs/assets/mrgreen-cyber.png" width="680" alt="Vista previa de MrGreen Cyber en Linux con dos alertas ficticias de Wazuh, una crítica y una media.">
+</p>
 
-</details>
+Los tres paquetes incluyen un servidor MCP local y tres habilidades para otros clientes de agentes. [Prueba un caso de ejemplo, consulta los formatos y conecta tu cliente](docs/security-harness.md).
 
 ## Prueba con una función
 
-**¿Qué pasa si el umbral de prioridad media sube de 4 a 5?** Abre la carpeta [Centinela](docs/examples/centinela/README.md) del repositorio y busca [`src/alertas.py`](docs/examples/centinela/src/alertas.py). Los tres recorridos usan el mismo proyecto ficticio. Puedes seguirlos sin instalar agentes ni enviar consultas.
+1. Abre una carpeta de confianza. Busca un archivo con **Ctrl+P** en Windows o Linux, o **⌘P** en macOS. Selecciona una función.
+2. En **Agentes**, elige **Claude Code** y el modelo. Para trabajar sin instalar una CLI, elige **MrGreen · API directa** en Windows o Linux, o **Entorno → MrGreen** en macOS.
+3. Activa **Adjuntar selección** y escribe «Propón tres pruebas para esta función. Incluye un caso límite y el resultado esperado».
+4. Pulsa **Ctrl+Intro** o **⌘↩**. Comprueba el texto y el destinatario. Si quieres que el agente escriba en disco, guarda primero tu trabajo y revisa los cambios con Git después de la tarea.
 
-> Las capturas muestran la interfaz en desarrollo. Los paquetes 0.7.0 conservan el [diseño anterior](docs/assets/desktop.png). Para reproducir los controles nuevos, [compila esta revisión](CONTRIBUTING.md#compilar-y-probar).
+## Modelos de MrGreen
+
+| Modelo | API directa | Claude Code | Clave de MrGreen |
+| --- | --- | --- | --- |
+| `mrgreen/lite` | Texto | Texto, sin herramientas | Sin clave personal |
+| `mrgreen/code`, `mrgreen/reason` | Consulta | Consulta o edición | Obligatoria |
+| `mrgreen/fast`, `mrgreen/pro`, `mrgreen/judge`, `mrgreen/capable`, `mrgreen/economy` | Consulta | Usa la API directa | Obligatoria |
+
+> **Lite está pendiente de activación en el servidor del editor.** Mientras tanto puedes [abrir el chat web sin clave](https://chat.mrgreen.sh/). El botón abre el navegador sin transferir tu tarea. BloodCode nunca sustituye Lite por un modelo de pago.
+
+Los modelos de pago pueden generar consumo en tu cuenta. La clave se solicita por tarea en Windows y Linux. En macOS, la API directa permite mantener la conexión en memoria durante la sesión. Claude Code usa la configuración de MrGreen solo en el proceso de esa tarea. Puedes seguir usando tu propia cuenta de Claude, Codex, OpenCode o Antigravity. Elige ejecutables de confianza y evita incluir secretos en tus consultas.
+
+## Recorrido visual
+
+**¿Qué pasa si el umbral de prioridad media sube de 4 a 5?** Abre la carpeta [Centinela](docs/examples/centinela/README.md) del repositorio y busca [`src/alertas.py`](docs/examples/centinela/src/alertas.py). En el código de partida, los niveles 4, 8 y 12 marcan el comienzo de cada categoría. Puedes seguir los tres recorridos con datos ficticios, sin instalar agentes ni enviar consultas.
+
+> **Interfaz en desarrollo.** Para probar los controles nuevos, [compila esta revisión](CONTRIBUTING.md#compilar-y-probar). Las [descargas de 0.7.0](#descargas) conservan el diseño anterior.
 
 ### Windows
 
-Pulsa **Ctrl+G**, escribe `14` y pulsa **Intro**. Cambia `>= 4` por `>= 5`. Aparece un punto en la pestaña y **Sin guardar** junto a la ruta. Con **Ctrl+F**, busca `prioridad`. Usa **F3** para avanzar hasta la llamada en `resumir`. **Mayús+F3** vuelve a la coincidencia anterior.
+Abre `src/alertas.py` con **Ctrl+P**. Pulsa **Ctrl+G**, escribe `14` y pulsa **Intro**. Cambia `>= 4` por `>= 5`. Aparece un punto en la pestaña y **Sin guardar** junto a la ruta. Con **Ctrl+F**, busca `prioridad`. Usa **F3** para avanzar hasta la llamada en `resumir`. **Mayús+F3** vuelve a la coincidencia anterior.
 
 ![Vista de Windows con el umbral editado, la búsqueda de prioridad en la línea 20 y el aviso Sin guardar.](docs/assets/experience/windows.png)
 
@@ -143,6 +169,17 @@ Si también editaste el archivo en BloodCode, usa **Ctrl+Mayús+S** para guardar
 
 </details>
 
+<details>
+<summary><strong>Repetir un triaje con los dos eventos de Centinela</strong></summary>
+
+1. Abre [`datos/eventos.json`](docs/examples/centinela/datos/eventos.json) y selecciona el contenido completo. En **Agentes → MrGreen Cyber**, elige **Triaje**, **Wazuh** y la referencia opcional `INC-42`.
+2. Activa el resumen del JSON seleccionado y pulsa **Vista previa**. El análisis local cuenta una alerta crítica y una media. Las descripciones quedan fuera del borrador.
+3. Pulsa **Usar borrador** para llevar la tarea al panel sin adjuntos ni edición. También puedes cancelar. El envío al agente requiere una confirmación aparte.
+
+![Vista previa de Cyber en Linux para INC-42 con dos alertas de Wazuh y el resumen por gravedad.](docs/assets/experience/cyber.png)
+
+</details>
+
 ## Atajos
 
 | Acción | Windows y Linux | macOS |
@@ -160,28 +197,6 @@ Si también editaste el archivo en BloodCode, usa **Ctrl+Mayús+S** para guardar
 | Revisar el envío desde la tarea | Ctrl+Intro | ⌘↩ |
 | Abrir MrGreen Cyber | Ctrl+Alt+U | ⌥⌘U |
 
-## MrGreen Cyber
-
-1. Abre [`datos/eventos.json`](docs/examples/centinela/datos/eventos.json) y selecciona el contenido completo. En **Agentes → MrGreen Cyber**, elige **Triaje**, **Wazuh** y la referencia opcional `INC-42`.
-2. Activa el resumen del JSON seleccionado y pulsa **Vista previa**. El análisis local cuenta una alerta crítica y una media. Las descripciones quedan fuera del borrador.
-3. Pulsa **Usar borrador** para llevar la tarea al panel sin adjuntos ni edición. También puedes cancelar. El envío al agente requiere una confirmación aparte.
-
-![Vista previa de Cyber en Linux para INC-42 con dos alertas de Wazuh y el resumen por gravedad.](docs/assets/experience/cyber.png)
-
-La misma ventana ofrece **Cronología** y **Remediación**. También acepta exportaciones de Elastic Security y Microsoft Sentinel. Los tres paquetes incluyen un servidor MCP local y tres habilidades. [Formatos, ejemplos y conexión por MCP](docs/security-harness.md).
-
-## Modelos de MrGreen
-
-| Modelo | API directa | Claude Code | Clave de MrGreen |
-| --- | --- | --- | --- |
-| `mrgreen/lite` | Texto | Texto, sin herramientas | Sin clave personal |
-| `mrgreen/code`, `mrgreen/reason` | Consulta | Consulta o edición | Obligatoria |
-| `mrgreen/fast`, `mrgreen/pro`, `mrgreen/judge`, `mrgreen/capable`, `mrgreen/economy` | Consulta | Usa la API directa | Obligatoria |
-
-> **Lite está pendiente de activación en el servidor del editor.** Mientras tanto puedes [abrir el chat web sin clave](https://chat.mrgreen.sh/). El botón abre el navegador sin transferir tu tarea. BloodCode nunca sustituye Lite por un modelo de pago.
-
-Los modelos de pago pueden generar consumo en tu cuenta. La clave se solicita por tarea en Windows y Linux. En macOS, la API directa permite mantener la conexión en memoria durante la sesión. Claude Code usa la configuración de MrGreen solo en el proceso de esa tarea. Puedes seguir usando tu propia cuenta de Claude, Codex, OpenCode o Antigravity. Elige ejecutables de confianza y evita incluir secretos en tus consultas.
-
 ## Qué incluye cada edición
 
 | Función | [macOS](docs/macos.md) | [Windows y Linux](docs/desktop.md) |
@@ -197,4 +212,4 @@ Consulta el [manual de macOS](docs/macos.md), el de [Windows y Linux](docs/deskt
 
 ## Licencia
 
-BloodCode es un proyecto de código disponible. La [licencia de BloodCode](LICENSE) permite el **uso personal no comercial gratuito**. Las empresas, organizaciones y profesionales necesitan una licencia de pago para usarlo en su actividad. Escríbenos a [hello@mrgreen.sh](mailto:hello@mrgreen.sh?subject=Licencia%20de%20BloodCode) para solicitarla. Las tarifas de los modelos son independientes. Consulta también los [avisos de terceros](THIRD_PARTY_NOTICES.md).
+El código es público. La [licencia de BloodCode](LICENSE) permite el **uso personal no comercial gratuito**. Las empresas, organizaciones y profesionales necesitan una licencia de pago para usarlo en su actividad. Escríbenos a [hello@mrgreen.sh](mailto:hello@mrgreen.sh?subject=Licencia%20de%20BloodCode) para solicitarla. Las tarifas de los modelos son independientes. Consulta también los [avisos de terceros](THIRD_PARTY_NOTICES.md).
